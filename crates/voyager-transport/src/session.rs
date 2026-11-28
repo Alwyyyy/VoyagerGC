@@ -1,0 +1,117 @@
+use crate::crypto::{CryptoError, PeerRole, SessionCipher};
+use std::net::SocketAddr;
+use thiserror::Error;
+use tokio::net::UdpSocket;
+use voyager_protocol::packet::{decode_packet, encode_packet, Packet, WireError};
+
+const MAX_UDP_DATAGRAM: usize = 65_507;
+
+#[derive(Debug, Error)]
+pub enum TransportError {
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("wire codec error: {0}")]
+    Wire(#[from] WireError),
+    #[error("crypto error: {0}")]
+    Crypto(#[from] CryptoError),
+}
+
+/// Single-port encrypted UDP endpoint supporting seamless LAN <-> WAN peer roaming.
+pub struct EncryptedUdpEndpoint {
+    socket: UdpSocket,
+    cipher: SessionCipher,
+}
+
+impl EncryptedUdpEndpoint {
+    pub async fn bind(
+        bind_addr: SocketAddr,
+        shared_key: [u8; 32],
+        role: PeerRole,
+    ) -> Result<Self, TransportError> {
+        let socket = UdpSocket::bind(bind_addr).await?;
+        Ok(Self {
+            socket,
+            cipher: SessionCipher::new(shared_key, role),
+        })
+    }
+
+    pub fn local_addr(&self) -> Result<SocketAddr, TransportError> {
+        Ok(self.socket.local_addr()?)
+    }
+
+    pub async fn send_packet(
+        &self,
+        packet: &Packet,
+        target: SocketAddr,
+    ) -> Result<usize, TransportError> {
+        let raw = encode_packet(packet)?;
+        let sealed = self.cipher.seal(&raw)?;
+        let sent = self.socket.send_to(&sealed, target).await?;
+        Ok(sent)
+    }
+
+    pub async fn recv_packet(&self) -> Result<(Packet, SocketAddr), TransportError> {
+        let mut buf = vec![0u8; MAX_UDP_DATAGRAM];
+        loop {
+            let (len, peer) = self.socket.recv_from(&mut buf).await?;
+            match self.cipher.open(&buf[..len]) {
+                Ok(plain) => {
+                    let packet = decode_packet(&plain)?;
+                    return Ok((packet, peer));
+                }
+                Err(_) => {
+                    // Drop unauthenticated or malformed stray UDP datagrams silently.
+                    continue;
+                }
+            }
+        }
+    }
+}
+
+/// Detects the preferred outbound local IPv4 address without sending network traffic.
+pub fn detect_local_ipv4() -> String {
+    let Ok(sock) = std::net::UdpSocket::bind("0.0.0.0:0") else {
+        return "127.0.0.1".into();
+    };
+    if sock.connect("8.8.8.8:80").is_ok() {
+        if let Ok(addr) = sock.local_addr() {
+            return addr.ip().to_string();
+        }
+    }
+    "127.0.0.1".into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use voyager_protocol::device::DeviceProfile;
+
+    #[tokio::test]
+    async fn encrypted_udp_loopback_handshake() {
+        let shared_key = [0x9Au8; 32];
+        let host =
+            EncryptedUdpEndpoint::bind("127.0.0.1:0".parse().unwrap(), shared_key, PeerRole::Host)
+                .await
+                .expect("bind host");
+        let client = EncryptedUdpEndpoint::bind(
+            "127.0.0.1:0".parse().unwrap(),
+            shared_key,
+            PeerRole::Client,
+        )
+        .await
+        .expect("bind client");
+
+        let host_addr = host.local_addr().unwrap();
+        let hello = Packet::HandshakeHello {
+            client_name: "Voyager-Unit-Test".into(),
+            device: DeviceProfile::midrange_20_9_60fps("UnitPhone"),
+            requested_max_height: 720,
+            requested_fps: 60,
+        };
+
+        client.send_packet(&hello, host_addr).await.expect("send");
+        let (received, from) = host.recv_packet().await.expect("recv");
+        assert_eq!(received, hello);
+        assert_eq!(from, client.local_addr().unwrap());
+    }
+}

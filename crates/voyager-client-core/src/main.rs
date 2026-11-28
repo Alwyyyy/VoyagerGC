@@ -1,0 +1,89 @@
+use anyhow::Result;
+use clap::{Parser, Subcommand};
+use voyager_client_core::VoyagerClient;
+use voyager_protocol::abr::NetworkTelemetry;
+use voyager_protocol::device::DeviceProfile;
+use voyager_protocol::pairing::PairingTicket;
+
+#[derive(Parser)]
+#[command(
+    name = "voyager-gc-client",
+    version,
+    about = "Voyager GC — Portable Rust Client Test CLI"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(Subcommand)]
+enum Commands {
+    /// Connect to a running Voyager GC host via its voyager://v1/... pairing ticket
+    Connect {
+        #[arg(long)]
+        ticket: String,
+        #[arg(long, default_value_t = 720)]
+        height: u32,
+        #[arg(long, default_value_t = 60)]
+        fps: u32,
+    },
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let cli = Cli::parse();
+    match cli.command {
+        Commands::Connect {
+            ticket,
+            height,
+            fps,
+        } => {
+            let parsed = PairingTicket::decode_uri(&ticket)?;
+            let profile = DeviceProfile::midrange_20_9_60fps("CLI-Mobile-Emulator");
+            let client = VoyagerClient::connect_with_ticket(
+                &parsed,
+                "Voyager-CLI-Test".into(),
+                profile,
+                height,
+                fps,
+            )
+            .await?;
+
+            println!("Connected to Host : {}", client.host_name);
+            println!("Host Encoder      : {}", client.encoder_backend);
+            println!(
+                "Negotiated Stream : {}x{} @ {}fps ({:?}, initial {} kbps, bt_guard={})",
+                client.negotiated.width,
+                client.negotiated.height,
+                client.negotiated.fps,
+                client.negotiated.codec,
+                client.negotiated.initial_bitrate_kbps,
+                client.negotiated.bt_coexistence_guard
+            );
+
+            let rtt = client.measure_rtt_ms().await?;
+            println!("Encrypted UDP RTT : {:.2} ms", rtt);
+
+            let games = client.fetch_library().await?;
+            println!("Remote Game Library ({} titles):", games.len());
+            for (idx, g) in games.iter().enumerate() {
+                println!("  [{:02}] {} ({:?})", idx + 1, g.title, g.source);
+            }
+
+            let abr = client
+                .send_telemetry(NetworkTelemetry {
+                    rtt_ms: rtt,
+                    jitter_ms: 1.5,
+                    packet_loss_pct: 0.0,
+                    decode_ms: 13.0,
+                    client_queue_frames: 0,
+                })
+                .await?;
+            println!(
+                "ABR Decision      : {} kbps, FEC {}%, state={:?}",
+                abr.target_bitrate_kbps, abr.fec_percentage, abr.state
+            );
+        }
+    }
+    Ok(())
+}

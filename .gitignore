@@ -1,0 +1,23 @@
+/target
+Cargo.lock
+**/*.rs.bk
+*.pdb
+*.log
+
+# Android / Gradle build outputs
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/.idea/
+*.apk
+*.aab
+*.keystore
+*.jks
+
+# Local user configs and pairing keys (never commit secrets)
+voyager-host.json
+voyager-pairing.key
+.env
+.DS_Store
+Thumbs.db

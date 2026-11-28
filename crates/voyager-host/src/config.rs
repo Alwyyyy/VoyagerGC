@@ -1,0 +1,86 @@
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::PathBuf;
+use voyager_protocol::library::GameEntry;
+use voyager_protocol::pairing::PairingTicket;
+use voyager_protocol::DEFAULT_UDP_PORT;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HostConfig {
+    pub host_name: String,
+    pub udp_port: u16,
+    pub pairing_ticket: PairingTicket,
+    pub custom_games: Vec<GameEntry>,
+}
+
+pub fn config_dir() -> PathBuf {
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        return PathBuf::from(appdata).join("VoyagerGC");
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        return PathBuf::from(home).join(".config").join("voyager-gc");
+    }
+    PathBuf::from(".voyager-gc")
+}
+
+pub fn config_file_path() -> PathBuf {
+    config_dir().join("host-config.json")
+}
+
+pub fn load_or_create_config(
+    custom_name: Option<String>,
+    udp_port: u16,
+    lan_hint: &str,
+) -> Result<HostConfig> {
+    let path = config_file_path();
+    if path.exists() {
+        let raw = fs::read_to_string(&path)
+            .with_context(|| format!("failed to read config {}", path.display()))?;
+        let mut cfg: HostConfig = serde_json::from_str(&raw)?;
+        if let Some(name) = custom_name {
+            cfg.host_name = name.clone();
+            cfg.pairing_ticket.host_name = name;
+        }
+        cfg.udp_port = udp_port;
+        cfg.pairing_ticket.udp_port = udp_port;
+        cfg.pairing_ticket.lan_hint = lan_hint.to_string();
+        save_config(&cfg)?;
+        return Ok(cfg);
+    }
+
+    let default_name = custom_name.unwrap_or_else(|| {
+        std::env::var("COMPUTERNAME")
+            .or_else(|_| std::env::var("HOSTNAME"))
+            .unwrap_or_else(|_| "Voyager-PC".into())
+    });
+
+    let (ticket, _key) = PairingTicket::generate(
+        default_name.clone(),
+        lan_hint,
+        if udp_port == 0 {
+            DEFAULT_UDP_PORT
+        } else {
+            udp_port
+        },
+        None,
+    );
+
+    let cfg = HostConfig {
+        host_name: default_name,
+        udp_port,
+        pairing_ticket: ticket,
+        custom_games: Vec::new(),
+    };
+    save_config(&cfg)?;
+    Ok(cfg)
+}
+
+pub fn save_config(cfg: &HostConfig) -> Result<()> {
+    let dir = config_dir();
+    fs::create_dir_all(&dir)?;
+    let path = config_file_path();
+    let json = serde_json::to_string_pretty(cfg)?;
+    fs::write(&path, json)?;
+    Ok(())
+}
