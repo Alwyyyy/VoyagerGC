@@ -3,6 +3,7 @@ use clap::{Parser, Subcommand};
 use voyager_client_core::VoyagerClient;
 use voyager_protocol::abr::NetworkTelemetry;
 use voyager_protocol::device::DeviceProfile;
+use voyager_protocol::media::VideoCodecFormat;
 use voyager_protocol::pairing::PairingTicket;
 
 #[derive(Parser)]
@@ -29,6 +30,9 @@ enum Commands {
         /// Optional number of live encrypted desktop frames to stream and verify
         #[arg(long, default_value_t = 0)]
         stream_frames: u32,
+        /// Video codec for live stream benchmark: h264 or jpeg
+        #[arg(long, default_value = "h264")]
+        codec: String,
     },
 }
 
@@ -41,6 +45,7 @@ async fn main() -> Result<()> {
             height,
             fps,
             stream_frames,
+            codec,
         } => {
             let parsed = PairingTicket::decode_uri(&ticket)?;
             let profile = DeviceProfile::midrange_20_9_60fps("CLI-Mobile-Emulator");
@@ -90,16 +95,23 @@ async fn main() -> Result<()> {
             );
 
             if stream_frames > 0 {
+                let req_codec = if codec.eq_ignore_ascii_case("jpeg") {
+                    VideoCodecFormat::JpegBaseline
+                } else {
+                    VideoCodecFormat::H264AnnexB
+                };
                 let report = client
-                    .run_live_stream_benchmark(960, 540, 30, stream_frames)
+                    .run_live_stream_benchmark(1280, 720, 30, stream_frames, req_codec)
                     .await?;
-                println!("\n=== Live Encrypted Video + XOR-FEC Stream Benchmark ===");
+                println!("\n=== Live Encrypted Video + WASAPI Audio + XOR-FEC Benchmark ===");
+                println!("Active Codec      : {:?}", report.codec);
                 println!(
-                    "Frames Received   : {}/{} (valid JPEG: {}, audio frames: {})",
-                    report.frames_received,
-                    stream_frames,
-                    report.valid_jpeg_frames,
-                    report.audio_frames_received
+                    "Frames Received   : {}/{} (valid: {}, keyframes: {})",
+                    report.frames_received, stream_frames, report.valid_frames, report.keyframes
+                );
+                println!(
+                    "Audio Loopback    : {} ADPCM packets ({} decoded PCM samples)",
+                    report.audio_frames_received, report.decoded_audio_samples
                 );
                 println!(
                     "Effective FPS     : {:.1} fps ({:.2}s)",

@@ -1,4 +1,6 @@
 pub mod decoder;
+#[cfg(target_os = "android")]
+pub mod jni_android;
 
 use anyhow::{anyhow, Result};
 use decoder::{FramePacer, FramePacingPolicy};
@@ -7,9 +9,10 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::os::raw::c_char;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use voyager_protocol::abr::{AbrDecision, NetworkTelemetry};
+use voyager_protocol::audio_codec::decode_stereo_ima_adpcm;
 use voyager_protocol::device::{DeviceProfile, NegotiatedStreamTarget};
 use voyager_protocol::library::{GameEntry, LaunchMode};
-use voyager_protocol::media::FrameReassembler;
+use voyager_protocol::media::{FrameReassembler, VideoCodecFormat};
 use voyager_protocol::packet::{Packet, SessionState};
 use voyager_protocol::pairing::PairingTicket;
 use voyager_transport::crypto::PeerRole;
@@ -19,9 +22,12 @@ use voyager_transport::wan::ConnectionPath;
 
 #[derive(Debug, Clone)]
 pub struct StreamBenchmarkReport {
+    pub codec: VideoCodecFormat,
     pub frames_received: u32,
-    pub valid_jpeg_frames: u32,
+    pub valid_frames: u32,
+    pub keyframes: u32,
     pub audio_frames_received: u32,
+    pub decoded_audio_samples: usize,
     pub elapsed_secs: f32,
     pub effective_fps: f32,
     pub avg_frame_kb: f32,
@@ -163,13 +169,14 @@ impl VoyagerClient {
         }
     }
 
-    /// Streams live encrypted desktop frames from the host and verifies FEC reassembly and throughput.
+    /// Streams live encrypted desktop video (H.264 Annex-B or JPEG) + WASAPI IMA-ADPCM audio.
     pub async fn run_live_stream_benchmark(
         &self,
         width: u16,
         height: u16,
         fps: u8,
         max_frames: u32,
+        codec: VideoCodecFormat,
     ) -> Result<StreamBenchmarkReport> {
         self.endpoint
             .send_packet(
@@ -178,6 +185,7 @@ impl VoyagerClient {
                     height,
                     fps,
                     max_frames,
+                    codec,
                 },
                 self.host_addr,
             )
@@ -186,9 +194,12 @@ impl VoyagerClient {
         let mut reassembler = FrameReassembler::new();
         let mut pacer = FramePacer::new(FramePacingPolicy::PreferLowestLatency);
         let started = Instant::now();
+        let mut observed_codec = codec;
         let mut frames_received = 0u32;
-        let mut valid_jpeg_frames = 0u32;
+        let mut valid_frames = 0u32;
+        let mut keyframes = 0u32;
         let mut audio_frames_received = 0u32;
+        let mut decoded_audio_samples = 0usize;
         let mut total_bytes = 0usize;
         let mut total_latency_ms = 0.0f64;
 
@@ -206,19 +217,32 @@ impl VoyagerClient {
                 break;
             };
             match packet {
-                Packet::AudioFrame(_) => {
+                Packet::AudioFrame(audio) => {
                     audio_frames_received += 1;
+                    decoded_audio_samples += decode_stereo_ima_adpcm(&audio.payload).len();
                 }
                 Packet::VideoShard(shard) => {
                     if let Some(frame) = reassembler.push_shard(shard) {
                         if pacer.should_render(frame.frame_id, 0) {
+                            observed_codec = frame.codec;
                             frames_received += 1;
                             total_bytes += frame.data.len();
-                            if frame.data.len() >= 4
-                                && frame.data[0..2] == [0xFF, 0xD8]
-                                && frame.data[frame.data.len() - 2..] == [0xFF, 0xD9]
-                            {
-                                valid_jpeg_frames += 1;
+                            if frame.is_keyframe {
+                                keyframes += 1;
+                            }
+                            let is_valid = match frame.codec {
+                                VideoCodecFormat::JpegBaseline => {
+                                    frame.data.len() >= 4
+                                        && frame.data[0..2] == [0xFF, 0xD8]
+                                        && frame.data[frame.data.len() - 2..] == [0xFF, 0xD9]
+                                }
+                                VideoCodecFormat::H264AnnexB | VideoCodecFormat::HevcAnnexB => {
+                                    frame.data.windows(4).any(|w| w == [0, 0, 0, 1])
+                                        || frame.data.windows(3).any(|w| w == [0, 0, 1])
+                                }
+                            };
+                            if is_valid {
+                                valid_frames += 1;
                             }
                             let lat_us = now_micros().saturating_sub(frame.capture_time_us);
                             total_latency_ms += (lat_us as f64) / 1000.0;
@@ -249,9 +273,12 @@ impl VoyagerClient {
         };
 
         Ok(StreamBenchmarkReport {
+            codec: observed_codec,
             frames_received,
-            valid_jpeg_frames,
+            valid_frames,
+            keyframes,
             audio_frames_received,
+            decoded_audio_samples,
             elapsed_secs,
             effective_fps,
             avg_frame_kb,

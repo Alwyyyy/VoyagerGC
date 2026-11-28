@@ -2,6 +2,8 @@ mod audio;
 mod capture;
 mod config;
 mod display;
+mod dxgi;
+mod h264_encoder;
 mod input;
 mod launcher;
 mod scanner;
@@ -17,7 +19,7 @@ use tracing::{info, warn};
 use uuid::Uuid;
 use voyager_protocol::abr::{AbrConfig, AbrController};
 use voyager_protocol::library::{GameEntry, GameProfile, GameSource, LaunchMode};
-use voyager_protocol::media::{packetize_video_frame, VideoFrameMeta};
+use voyager_protocol::media::{packetize_video_frame, VideoCodecFormat, VideoFrameMeta};
 use voyager_protocol::packet::{Packet, SessionState};
 use voyager_protocol::DEFAULT_UDP_PORT;
 use voyager_transport::crypto::PeerRole;
@@ -250,6 +252,7 @@ async fn cmd_serve(port: u16, custom_name: Option<String>, enable_wan: bool) -> 
     let active_guard: Arc<Mutex<Option<display::DisplayWatchdogGuard>>> =
         Arc::new(Mutex::new(None));
     let stream_active = Arc::new(AtomicBool::new(false));
+    let idr_requested = Arc::new(AtomicBool::new(false));
     let cfg_state = Arc::new(Mutex::new(cfg));
 
     let ep_loop = Arc::clone(&endpoint);
@@ -258,12 +261,14 @@ async fn cmd_serve(port: u16, custom_name: Option<String>, enable_wan: bool) -> 
     let gamepad_loop = Arc::clone(&gamepad);
     let guard_loop = Arc::clone(&active_guard);
     let stream_flag = Arc::clone(&stream_active);
+    let idr_flag = Arc::clone(&idr_requested);
     let cfg_loop = Arc::clone(&cfg_state);
 
     tokio::select! {
         _ = tokio::signal::ctrl_c() => {
             info!("Shutting down Voyager GC Host cleanly...");
             stream_active.store(false, Ordering::SeqCst);
+            gamepad.lock().await.disconnect();
             if let Some(mut g) = active_guard.lock().await.take() {
                 g.restore_now();
             }
@@ -393,76 +398,31 @@ async fn cmd_serve(port: u16, custom_name: Option<String>, enable_wan: bool) -> 
                         height,
                         fps,
                         max_frames,
+                        codec,
                     } => {
                         info!(
-                            "Starting live encrypted video stream to {} ({}x{} @ {}fps, max_frames={})",
-                            peer, width, height, fps, max_frames
+                            "Starting live stream to {} ({}x{} @ {}fps, codec={:?}, max_frames={})",
+                            peer, width, height, fps, codec, max_frames
                         );
                         stream_flag.store(true, Ordering::SeqCst);
                         let ep_stream = Arc::clone(&ep_loop);
                         let abr_stream = Arc::clone(&abr_loop);
                         let running = Arc::clone(&stream_flag);
-                        tokio::spawn(async move {
-                            let interval = Duration::from_micros(1_000_000 / u64::from(fps.max(1)));
-                            let audio_cfg =
-                                audio::AudioCaptureConfig::low_latency_stereo(LaunchMode::PrivateMonitorOff);
-                            let audio_frame_bytes = audio_cfg.samples_per_frame() / 4;
-                            let mut audio_framer = audio::AudioFramer::new(audio_cfg);
-                            let mut frame_id = 0u32;
-                            while running.load(Ordering::SeqCst) {
-                                if max_frames > 0 && frame_id >= max_frames {
-                                    break;
-                                }
-                                frame_id += 1;
-                                let tick_start = tokio::time::Instant::now();
-                                let quality = {
-                                    let kbps = abr_stream.lock().await.current_bitrate_kbps();
-                                    if kbps >= 8_000 { 72 } else if kbps >= 5_000 { 60 } else { 48 }
-                                };
-                                let fec_pct = abr_stream.lock().await.current_fec_percentage();
+                        let idr_req = Arc::clone(&idr_flag);
 
-                                let encoded = tokio::task::spawn_blocking(move || {
-                                    capture::capture_and_encode_frame(frame_id, width, height, quality)
-                                })
-                                .await;
-
-                                if let Ok(Ok(frame)) = encoded {
-                                    let audio_pkt = audio_framer
-                                        .next_packet(frame.capture_time_us, vec![0u8; audio_frame_bytes]);
-                                    let _ = ep_stream
-                                        .send_packet(&Packet::AudioFrame(audio_pkt), peer)
-                                        .await;
-
-                                    let shards = packetize_video_frame(
-                                        VideoFrameMeta {
-                                            frame_id,
-                                            width: frame.width,
-                                            height: frame.height,
-                                            codec: frame.codec,
-                                            is_keyframe: frame.is_keyframe,
-                                            capture_time_us: frame.capture_time_us,
-                                        },
-                                        &frame.bytes,
-                                        fec_pct,
-                                    );
-                                    for shard in shards {
-                                        if ep_stream
-                                            .send_packet(&Packet::VideoShard(shard), peer)
-                                            .await
-                                            .is_err()
-                                        {
-                                            running.store(false, Ordering::SeqCst);
-                                            break;
-                                        }
-                                    }
-                                }
-
-                                let elapsed = tick_start.elapsed();
-                                if let Some(wait) = interval.checked_sub(elapsed) {
-                                    tokio::time::sleep(wait).await;
-                                }
-                            }
-                            info!("Video stream task completed ({} frames sent to {})", frame_id, peer);
+                        std::thread::spawn(move || {
+                            run_live_capture_stream_thread(
+                                ep_stream,
+                                abr_stream,
+                                running,
+                                idr_req,
+                                peer,
+                                width,
+                                height,
+                                fps,
+                                max_frames,
+                                codec,
+                            );
                         });
                     }
                     Packet::StopStream => {
@@ -472,6 +432,7 @@ async fn cmd_serve(port: u16, custom_name: Option<String>, enable_wan: bool) -> 
                     Packet::StopSession => {
                         info!("StopSession received from {}", peer);
                         stream_flag.store(false, Ordering::SeqCst);
+                        gamepad_loop.lock().await.disconnect();
                         if let Some(mut g) = guard_loop.lock().await.take() {
                             g.restore_now();
                         }
@@ -484,13 +445,13 @@ async fn cmd_serve(port: u16, custom_name: Option<String>, enable_wan: bool) -> 
                     }
                     Packet::TelemetryFeedback(sample) => {
                         let decision = abr_loop.lock().await.update(sample);
+                        if decision.request_idr_keyframe {
+                            idr_flag.store(true, Ordering::SeqCst);
+                        }
                         ep_loop.send_packet(&Packet::AbrUpdate(decision), peer).await?;
                     }
                     Packet::Ping { client_time_us } => {
-                        let host_time_us = SystemTime::now()
-                            .duration_since(UNIX_EPOCH)
-                            .map(|d| d.as_micros() as u64)
-                            .unwrap_or(0);
+                        let host_time_us = now_micros();
                         ep_loop
                             .send_packet(
                                 &Packet::Pong {
@@ -512,4 +473,267 @@ async fn cmd_serve(port: u16, custom_name: Option<String>, enable_wan: bool) -> 
     }
 
     Ok(())
+}
+
+fn now_micros() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_micros() as u64)
+        .unwrap_or(0)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_live_capture_stream_thread(
+    endpoint: Arc<EncryptedUdpEndpoint>,
+    abr: Arc<Mutex<AbrController>>,
+    running: Arc<AtomicBool>,
+    idr_req: Arc<AtomicBool>,
+    peer: SocketAddr,
+    width: u16,
+    height: u16,
+    fps: u8,
+    max_frames: u32,
+    requested_codec: VideoCodecFormat,
+) {
+    let rt_handle = tokio::runtime::Handle::try_current().ok();
+    let owned_rt = if rt_handle.is_none() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .ok()
+    } else {
+        None
+    };
+
+    let send_pkt = |pkt: &Packet| -> bool {
+        if let Some(ref h) = rt_handle {
+            h.block_on(endpoint.send_packet(pkt, peer)).is_ok()
+        } else if let Some(ref rt) = owned_rt {
+            rt.block_on(endpoint.send_packet(pkt, peer)).is_ok()
+        } else {
+            false
+        }
+    };
+
+    let read_abr = || -> (u32, u8) {
+        let fut = async {
+            let guard = abr.lock().await;
+            (guard.current_bitrate_kbps(), guard.current_fec_percentage())
+        };
+        if let Some(ref h) = rt_handle {
+            h.block_on(fut)
+        } else if let Some(ref rt) = owned_rt {
+            rt.block_on(fut)
+        } else {
+            (7_000, 10)
+        }
+    };
+
+    let target_fps = fps.clamp(15, 60);
+    let interval = Duration::from_micros(1_000_000 / u64::from(target_fps));
+    let audio_cfg = audio::AudioCaptureConfig::low_latency_stereo(LaunchMode::PrivateMonitorOff);
+    let samples_per_frame = audio_cfg.samples_per_frame();
+    let mut audio_framer = audio::AudioFramer::new(audio_cfg);
+    let mut wasapi = audio::WasapiLoopbackCapturer::start();
+
+    #[cfg(windows)]
+    let (mut dxgi_cap, mut h264_enc) = {
+        let cap = match dxgi::DxgiDesktopCapturer::new() {
+            Ok(c) => {
+                let (dw, dh) = c.dimensions();
+                info!("DXGI Desktop Duplication active ({}x{})", dw, dh);
+                Some(c)
+            }
+            Err(err) => {
+                warn!(
+                    "DXGI Desktop Duplication unavailable ({}), using GDI capture fallback",
+                    err
+                );
+                None
+            }
+        };
+        let enc = if requested_codec != VideoCodecFormat::JpegBaseline {
+            let (kbps, _) = read_abr();
+            match h264_encoder::MfH264Encoder::new(
+                u32::from(width),
+                u32::from(height),
+                u32::from(target_fps),
+                kbps * 1000,
+            ) {
+                Ok(e) => {
+                    info!(
+                        "H.264 Media Foundation active: {} (hardware={})",
+                        e.encoder_name(),
+                        e.is_hardware()
+                    );
+                    Some(e)
+                }
+                Err(err) => {
+                    warn!(
+                        "H.264 MFT unavailable ({}), falling back to JPEG baseline",
+                        err
+                    );
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        (cap, enc)
+    };
+
+    #[cfg(windows)]
+    let mut nv12_buf = Vec::new();
+    #[cfg(windows)]
+    let mut last_kbps = 0u32;
+
+    let mut sent_video_frames = 0u32;
+    let mut input_idx = 0u64;
+
+    while running.load(Ordering::SeqCst) {
+        if max_frames > 0 && sent_video_frames >= max_frames {
+            break;
+        }
+        let tick_start = std::time::Instant::now();
+        let (kbps, fec_pct) = read_abr();
+        let capture_us = now_micros();
+
+        // 1. Capture and send live WASAPI loopback audio compressed 4:1 via IMA-ADPCM
+        if let Some(cap) = wasapi.as_mut() {
+            let audio_pkt =
+                cap.poll_encoded_packet(&mut audio_framer, capture_us, samples_per_frame);
+            if !send_pkt(&Packet::AudioFrame(audio_pkt)) {
+                running.store(false, Ordering::SeqCst);
+                break;
+            }
+        }
+
+        // 2. Capture and encode video frame (DXGI + Hardware/MF H.264 first, GDI/JPEG fallback)
+        #[cfg(windows)]
+        let mut produced_h264 = false;
+
+        #[cfg(windows)]
+        if let Some(enc) = h264_enc.as_mut() {
+            if kbps != last_kbps {
+                enc.update_bitrate(kbps * 1000);
+                last_kbps = kbps;
+            }
+            let (ew, eh) = enc.dimensions();
+            let got_nv12 = if let Some(dx) = dxgi_cap.as_mut() {
+                if let Ok(Some((sw, sh, bgra))) = dx.capture_bgra(12) {
+                    dxgi::bgra_to_scaled_nv12(
+                        bgra,
+                        sw as usize,
+                        sh as usize,
+                        ew as usize,
+                        eh as usize,
+                        &mut nv12_buf,
+                    );
+                    true
+                } else {
+                    let gdi_bgra =
+                        capture::capture_bgra_pixels(input_idx as u32 + 1, ew as u16, eh as u16);
+                    dxgi::bgra_to_scaled_nv12(
+                        &gdi_bgra,
+                        ew as usize,
+                        eh as usize,
+                        ew as usize,
+                        eh as usize,
+                        &mut nv12_buf,
+                    );
+                    true
+                }
+            } else {
+                let gdi_bgra =
+                    capture::capture_bgra_pixels(input_idx as u32 + 1, ew as u16, eh as u16);
+                dxgi::bgra_to_scaled_nv12(
+                    &gdi_bgra,
+                    ew as usize,
+                    eh as usize,
+                    ew as usize,
+                    eh as usize,
+                    &mut nv12_buf,
+                );
+                true
+            };
+
+            if got_nv12 {
+                let force_idr = sent_video_frames == 0 || idr_req.swap(false, Ordering::SeqCst);
+                if let Ok(Some((h264_bytes, is_keyframe))) =
+                    enc.encode_nv12(&nv12_buf, input_idx, force_idr)
+                {
+                    sent_video_frames += 1;
+                    let shards = packetize_video_frame(
+                        VideoFrameMeta {
+                            frame_id: sent_video_frames,
+                            width: ew as u16,
+                            height: eh as u16,
+                            codec: VideoCodecFormat::H264AnnexB,
+                            is_keyframe,
+                            capture_time_us: capture_us,
+                        },
+                        &h264_bytes,
+                        fec_pct,
+                    );
+                    for shard in shards {
+                        if !send_pkt(&Packet::VideoShard(shard)) {
+                            running.store(false, Ordering::SeqCst);
+                            break;
+                        }
+                    }
+                }
+                input_idx += 1;
+                produced_h264 = true;
+            }
+        }
+
+        #[cfg(not(windows))]
+        let produced_h264 = {
+            let _ = (&idr_req, requested_codec, &mut input_idx);
+            false
+        };
+
+        if !produced_h264 {
+            let quality = if kbps >= 8_000 {
+                72
+            } else if kbps >= 5_000 {
+                60
+            } else {
+                48
+            };
+            sent_video_frames += 1;
+            if let Ok(frame) =
+                capture::capture_and_encode_frame(sent_video_frames, width, height, quality)
+            {
+                let shards = packetize_video_frame(
+                    VideoFrameMeta {
+                        frame_id: sent_video_frames,
+                        width: frame.width,
+                        height: frame.height,
+                        codec: frame.codec,
+                        is_keyframe: frame.is_keyframe,
+                        capture_time_us: frame.capture_time_us,
+                    },
+                    &frame.bytes,
+                    fec_pct,
+                );
+                for shard in shards {
+                    if !send_pkt(&Packet::VideoShard(shard)) {
+                        running.store(false, Ordering::SeqCst);
+                        break;
+                    }
+                }
+            }
+        }
+
+        let elapsed = tick_start.elapsed();
+        if let Some(wait) = interval.checked_sub(elapsed) {
+            std::thread::sleep(wait);
+        }
+    }
+
+    info!(
+        "Video/Audio stream thread stopped ({} video frames sent to {})",
+        sent_video_frames, peer
+    );
 }

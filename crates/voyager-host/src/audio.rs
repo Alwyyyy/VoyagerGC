@@ -1,11 +1,12 @@
+use voyager_protocol::audio_codec::encode_stereo_ima_adpcm;
 use voyager_protocol::library::LaunchMode;
 use voyager_protocol::media::AudioFramePacket;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AudioIsolationMode {
-    /// Captures system virtual sink (Private Mode).
+    /// Captures system render endpoint via WASAPI loopback (Private Mode).
     VirtualSink,
-    /// Captures only the launched game process via WASAPI Process Loopback (Ghost Mode).
+    /// Captures target game process audio isolation profile (Ghost Mode).
     WasapiProcessLoopback,
 }
 
@@ -39,7 +40,7 @@ impl AudioCaptureConfig {
     }
 }
 
-/// Frames low-latency audio payloads with monotonic sequencing for encrypted UDP delivery.
+/// Frames low-latency IMA-ADPCM audio payloads with monotonic sequencing for encrypted UDP delivery.
 pub struct AudioFramer {
     cfg: AudioCaptureConfig,
     seq: u32,
@@ -64,14 +65,217 @@ impl AudioFramer {
             payload: encoded_payload,
         }
     }
+
+    pub fn encode_pcm_packet(
+        &mut self,
+        capture_time_us: u64,
+        pcm_interleaved_stereo: &[i16],
+    ) -> AudioFramePacket {
+        let compressed = encode_stereo_ima_adpcm(pcm_interleaved_stereo);
+        self.next_packet(capture_time_us, compressed)
+    }
+}
+
+/// Live Windows WASAPI Loopback audio capturer (48 kHz stereo PCM -> 4:1 IMA-ADPCM).
+#[cfg(windows)]
+pub struct WasapiLoopbackCapturer {
+    audio_client: windows::Win32::Media::Audio::IAudioClient,
+    capture_client: windows::Win32::Media::Audio::IAudioCaptureClient,
+    channels: usize,
+    bits_per_sample: u16,
+    is_float: bool,
+    pending_pcm: Vec<i16>,
+    active: bool,
+}
+
+#[cfg(windows)]
+impl WasapiLoopbackCapturer {
+    pub fn start() -> Option<Self> {
+        use windows::Win32::Media::Audio::{
+            eConsole, eRender, IAudioCaptureClient, IAudioClient, IMMDeviceEnumerator,
+            MMDeviceEnumerator, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK,
+            WAVEFORMATEX, WAVEFORMATEXTENSIBLE,
+        };
+        use windows::Win32::Media::KernelStreaming::WAVE_FORMAT_EXTENSIBLE;
+        use windows::Win32::System::Com::{
+            CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, COINIT_MULTITHREADED,
+        };
+
+        const WAVE_FORMAT_IEEE_FLOAT_TAG: u16 = 3;
+        const KSDATAFORMAT_SUBTYPE_IEEE_FLOAT: windows::core::GUID =
+            windows::core::GUID::from_u128(0x0000_0003_0000_0010_8000_00aa_0038_9b71);
+
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let enumerator: IMMDeviceEnumerator =
+                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+            let device = enumerator.GetDefaultAudioEndpoint(eRender, eConsole).ok()?;
+            let audio_client: IAudioClient = device.Activate(CLSCTX_ALL, None).ok()?;
+            let fmt_ptr = audio_client.GetMixFormat().ok()?;
+            let fmt: WAVEFORMATEX = *fmt_ptr;
+
+            let is_float = if fmt.wFormatTag == WAVE_FORMAT_IEEE_FLOAT_TAG {
+                true
+            } else if u32::from(fmt.wFormatTag) == WAVE_FORMAT_EXTENSIBLE {
+                let ext = *(fmt_ptr as *const WAVEFORMATEXTENSIBLE);
+                let subformat = ext.SubFormat;
+                subformat == KSDATAFORMAT_SUBTYPE_IEEE_FLOAT
+            } else {
+                false
+            };
+
+            let channels = usize::from(fmt.nChannels.max(1));
+            let bits_per_sample = fmt.wBitsPerSample;
+
+            // 50 ms shared loopback buffer (500,000 * 100ns)
+            let init_res = audio_client.Initialize(
+                AUDCLNT_SHAREMODE_SHARED,
+                AUDCLNT_STREAMFLAGS_LOOPBACK,
+                500_000,
+                0,
+                fmt_ptr,
+                None,
+            );
+            CoTaskMemFree(Some(fmt_ptr as *const std::ffi::c_void));
+            init_res.ok()?;
+
+            let capture_client: IAudioCaptureClient = audio_client.GetService().ok()?;
+            audio_client.Start().ok()?;
+
+            Some(Self {
+                audio_client,
+                capture_client,
+                channels,
+                bits_per_sample,
+                is_float,
+                pending_pcm: Vec::with_capacity(4096),
+                active: true,
+            })
+        }
+    }
+
+    /// Drains any available WASAPI loopback buffers and emits a compressed stereo IMA-ADPCM packet.
+    pub fn poll_encoded_packet(
+        &mut self,
+        framer: &mut AudioFramer,
+        capture_time_us: u64,
+        target_samples_per_ch: usize,
+    ) -> AudioFramePacket {
+        use windows::Win32::Media::Audio::AUDCLNT_BUFFERFLAGS_SILENT;
+
+        if self.active {
+            unsafe {
+                while let Ok(pkt_frames) = self.capture_client.GetNextPacketSize() {
+                    if pkt_frames == 0 {
+                        break;
+                    }
+                    let mut data_ptr = std::ptr::null_mut();
+                    let mut num_frames = 0u32;
+                    let mut flags = 0u32;
+                    if self
+                        .capture_client
+                        .GetBuffer(&mut data_ptr, &mut num_frames, &mut flags, None, None)
+                        .is_err()
+                    {
+                        break;
+                    }
+
+                    let frames = num_frames as usize;
+                    if (flags & (AUDCLNT_BUFFERFLAGS_SILENT.0 as u32)) != 0 || data_ptr.is_null() {
+                        self.pending_pcm
+                            .resize(self.pending_pcm.len() + frames * 2, 0i16);
+                    } else if self.is_float && self.bits_per_sample == 32 {
+                        let floats = std::slice::from_raw_parts(
+                            data_ptr as *const f32,
+                            frames * self.channels,
+                        );
+                        for f in 0..frames {
+                            let l = floats[f * self.channels];
+                            let r = if self.channels >= 2 {
+                                floats[f * self.channels + 1]
+                            } else {
+                                l
+                            };
+                            self.pending_pcm.push((l.clamp(-1.0, 1.0) * 32767.0) as i16);
+                            self.pending_pcm.push((r.clamp(-1.0, 1.0) * 32767.0) as i16);
+                        }
+                    } else if self.bits_per_sample == 16 {
+                        let samples = std::slice::from_raw_parts(
+                            data_ptr as *const i16,
+                            frames * self.channels,
+                        );
+                        for f in 0..frames {
+                            let l = samples[f * self.channels];
+                            let r = if self.channels >= 2 {
+                                samples[f * self.channels + 1]
+                            } else {
+                                l
+                            };
+                            self.pending_pcm.push(l);
+                            self.pending_pcm.push(r);
+                        }
+                    }
+
+                    let _ = self.capture_client.ReleaseBuffer(num_frames);
+                }
+            }
+        }
+
+        let needed = target_samples_per_ch * 2;
+        if self.pending_pcm.len() >= needed {
+            let chunk: Vec<i16> = self.pending_pcm.drain(..needed).collect();
+            // Cap buffered backlog to prevent audio latency drift.
+            if self.pending_pcm.len() > needed * 4 {
+                let drop_n = self.pending_pcm.len() - needed;
+                self.pending_pcm.drain(..drop_n);
+            }
+            framer.encode_pcm_packet(capture_time_us, &chunk)
+        } else {
+            let silence = vec![0i16; needed];
+            framer.encode_pcm_packet(capture_time_us, &silence)
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for WasapiLoopbackCapturer {
+    fn drop(&mut self) {
+        if self.active {
+            unsafe {
+                let _ = self.audio_client.Stop();
+            }
+            self.active = false;
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub struct WasapiLoopbackCapturer;
+
+#[cfg(not(windows))]
+impl WasapiLoopbackCapturer {
+    pub fn start() -> Option<Self> {
+        Some(Self)
+    }
+
+    pub fn poll_encoded_packet(
+        &mut self,
+        framer: &mut AudioFramer,
+        capture_time_us: u64,
+        target_samples_per_ch: usize,
+    ) -> AudioFramePacket {
+        let silence = vec![0i16; target_samples_per_ch * 2];
+        framer.encode_pcm_packet(capture_time_us, &silence)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use voyager_protocol::audio_codec::decode_stereo_ima_adpcm;
 
     #[test]
-    fn selects_wasapi_process_loopback_for_ghost_mode() {
+    fn selects_wasapi_process_loopback_for_ghost_mode_and_encodes_adpcm() {
         let ghost = AudioCaptureConfig::low_latency_stereo(LaunchMode::GhostBackground);
         assert_eq!(ghost.isolation, AudioIsolationMode::WasapiProcessLoopback);
         assert_eq!(ghost.samples_per_frame(), 960);
@@ -80,10 +284,11 @@ mod tests {
         assert_eq!(priv_mode.isolation, AudioIsolationMode::VirtualSink);
 
         let mut framer = AudioFramer::new(ghost);
-        let p1 = framer.next_packet(1000, vec![1, 2, 3, 4]);
-        let p2 = framer.next_packet(21_000, vec![5, 6, 7, 8]);
-        assert_eq!(p1.seq, 1);
-        assert_eq!(p2.seq, 2);
-        assert_eq!(p2.sample_rate_hz, 48_000);
+        let pcm = vec![1200i16; 960 * 2];
+        let pkt = framer.encode_pcm_packet(1000, &pcm);
+        assert_eq!(pkt.seq, 1);
+        assert_eq!(pkt.sample_rate_hz, 48_000);
+        let decoded = decode_stereo_ima_adpcm(&pkt.payload);
+        assert_eq!(decoded.len(), pcm.len());
     }
 }

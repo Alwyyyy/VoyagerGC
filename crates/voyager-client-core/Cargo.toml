@@ -25,5 +25,8 @@ uuid.workspace = true
 voyager-protocol = { path = "../voyager-protocol" }
 voyager-transport = { path = "../voyager-transport" }
 
+[target.'cfg(target_os = "android")'.dependencies]
+jni.workspace = true
+
 [lints]
 workspace = true

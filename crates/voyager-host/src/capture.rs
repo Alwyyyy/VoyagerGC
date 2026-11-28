@@ -159,7 +159,7 @@ pub fn capture_and_encode_frame(
 }
 
 #[cfg(windows)]
-fn capture_rgb_pixels(frame_id: u32, dst_w: u16, dst_h: u16) -> Vec<u8> {
+pub fn capture_bgra_pixels(frame_id: u32, dst_w: u16, dst_h: u16) -> Vec<u8> {
     use std::ffi::c_void;
     use windows_sys::Win32::Graphics::Gdi::{
         CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits,
@@ -172,12 +172,12 @@ fn capture_rgb_pixels(frame_id: u32, dst_w: u16, dst_h: u16) -> Vec<u8> {
         let src_w = GetSystemMetrics(SM_CXSCREEN);
         let src_h = GetSystemMetrics(SM_CYSCREEN);
         if src_w <= 0 || src_h <= 0 {
-            return generate_synthetic_rgb(frame_id, dst_w, dst_h);
+            return generate_synthetic_bgra(frame_id, dst_w, dst_h);
         }
 
         let screen_dc = GetDC(std::ptr::null_mut());
         if screen_dc.is_null() {
-            return generate_synthetic_rgb(frame_id, dst_w, dst_h);
+            return generate_synthetic_bgra(frame_id, dst_w, dst_h);
         }
 
         let mem_dc = CreateCompatibleDC(screen_dc);
@@ -190,7 +190,7 @@ fn capture_rgb_pixels(frame_id: u32, dst_w: u16, dst_h: u16) -> Vec<u8> {
                 DeleteDC(mem_dc);
             }
             ReleaseDC(std::ptr::null_mut(), screen_dc);
-            return generate_synthetic_rgb(frame_id, dst_w, dst_h);
+            return generate_synthetic_bgra(frame_id, dst_w, dst_h);
         }
 
         let prev_obj = SelectObject(mem_dc, bmp);
@@ -248,17 +248,35 @@ fn capture_rgb_pixels(frame_id: u32, dst_w: u16, dst_h: u16) -> Vec<u8> {
         ReleaseDC(std::ptr::null_mut(), screen_dc);
 
         if scanlines == 0 {
-            return generate_synthetic_rgb(frame_id, dst_w, dst_h);
+            return generate_synthetic_bgra(frame_id, dst_w, dst_h);
         }
-
-        let mut rgb = Vec::with_capacity(pixel_count * 3);
-        for px in bgra.as_chunks::<4>().0 {
-            rgb.push(px[2]); // R
-            rgb.push(px[1]); // G
-            rgb.push(px[0]); // B
-        }
-        rgb
+        bgra
     }
+}
+
+#[cfg(windows)]
+fn capture_rgb_pixels(frame_id: u32, dst_w: u16, dst_h: u16) -> Vec<u8> {
+    let bgra = capture_bgra_pixels(frame_id, dst_w, dst_h);
+    let mut rgb = Vec::with_capacity((bgra.len() / 4) * 3);
+    for px in bgra.as_chunks::<4>().0 {
+        rgb.push(px[2]); // R
+        rgb.push(px[1]); // G
+        rgb.push(px[0]); // B
+    }
+    rgb
+}
+
+#[cfg(windows)]
+fn generate_synthetic_bgra(frame_id: u32, width: u16, height: u16) -> Vec<u8> {
+    let rgb = generate_synthetic_rgb(frame_id, width, height);
+    let mut bgra = Vec::with_capacity((rgb.len() / 3) * 4);
+    for px in rgb.as_chunks::<3>().0 {
+        bgra.push(px[2]);
+        bgra.push(px[1]);
+        bgra.push(px[0]);
+        bgra.push(255);
+    }
+    bgra
 }
 
 #[cfg(not(windows))]

@@ -1,0 +1,522 @@
+#![cfg(target_os = "android")]
+
+use jni::objects::{GlobalRef, JClass, JObject, JString, JValue};
+use jni::sys::{jboolean, jint, jlong, jstring};
+use jni::JNIEnv;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use tokio::sync::mpsc;
+use uuid::Uuid;
+use voyager_protocol::abr::NetworkTelemetry;
+use voyager_protocol::audio_codec::decode_stereo_ima_adpcm;
+use voyager_protocol::device::DeviceProfile;
+use voyager_protocol::library::LaunchMode;
+use voyager_protocol::media::{FrameReassembler, VideoCodecFormat};
+use voyager_protocol::packet::{GamepadState, Packet};
+use voyager_protocol::pairing::PairingTicket;
+use voyager_transport::crypto::PeerRole;
+use voyager_transport::lan_beacon::discover_lan_host;
+use voyager_transport::session::EncryptedUdpEndpoint;
+use voyager_transport::wan::ConnectionPath;
+
+enum ClientCommand {
+    LaunchGame {
+        game_id: Uuid,
+        mode: LaunchMode,
+    },
+    AddManualGame {
+        title: String,
+        exe_path: String,
+    },
+    StartStream {
+        width: u16,
+        height: u16,
+        fps: u8,
+        codec: VideoCodecFormat,
+    },
+    Gamepad(GamepadState),
+    Stop,
+}
+
+struct SessionHandle {
+    tx: mpsc::UnboundedSender<ClientCommand>,
+    running: Arc<AtomicBool>,
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_alwyyyy_voyagergc_VoyagerBridge_nativeNegotiateProfile<'a>(
+    mut env: JNIEnv<'a>,
+    _class: JClass<'a>,
+    profile_json: JString<'a>,
+    requested_height: jint,
+    requested_fps: jint,
+) -> jstring {
+    let Ok(input) = env.get_string(&profile_json) else {
+        return std::ptr::null_mut();
+    };
+    let Ok(profile) = serde_json::from_str::<DeviceProfile>(&input.to_string_lossy()) else {
+        return std::ptr::null_mut();
+    };
+    let target = profile.negotiate_stream_target(
+        requested_height.max(360) as u32,
+        requested_fps.max(30) as u32,
+    );
+    let Ok(out) = serde_json::to_string(&target) else {
+        return std::ptr::null_mut();
+    };
+    env.new_string(out)
+        .map(|s| s.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_alwyyyy_voyagergc_VoyagerBridge_nativeStartSession<'a>(
+    mut env: JNIEnv<'a>,
+    _class: JClass<'a>,
+    ticket_uri: JString<'a>,
+    client_name: JString<'a>,
+    profile_json: JString<'a>,
+    requested_height: jint,
+    requested_fps: jint,
+    callback: JObject<'a>,
+) -> jlong {
+    let Ok(uri_str) = env
+        .get_string(&ticket_uri)
+        .map(|s| s.to_string_lossy().into_owned())
+    else {
+        return 0;
+    };
+    let Ok(name_str) = env
+        .get_string(&client_name)
+        .map(|s| s.to_string_lossy().into_owned())
+    else {
+        return 0;
+    };
+    let Ok(prof_str) = env
+        .get_string(&profile_json)
+        .map(|s| s.to_string_lossy().into_owned())
+    else {
+        return 0;
+    };
+    let Ok(ticket) = PairingTicket::decode_uri(&uri_str) else {
+        return 0;
+    };
+    let Ok(profile) = serde_json::from_str::<DeviceProfile>(&prof_str) else {
+        return 0;
+    };
+    let Ok(jvm) = env.get_java_vm() else {
+        return 0;
+    };
+    let Ok(cb_ref) = env.new_global_ref(callback) else {
+        return 0;
+    };
+
+    let (tx, mut rx) = mpsc::unbounded_channel::<ClientCommand>();
+    let running = Arc::new(AtomicBool::new(true));
+    let run_bg = Arc::clone(&running);
+
+    std::thread::spawn(move || {
+        let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        else {
+            return;
+        };
+
+        rt.block_on(async move {
+            let Ok(shared_key) = ticket.session_key_bytes() else {
+                notify_error(&jvm, &cb_ref, "Invalid session key in pairing ticket");
+                return;
+            };
+            let bind_addr: std::net::SocketAddr = "0.0.0.0:0".parse().unwrap();
+            let Ok(endpoint) = EncryptedUdpEndpoint::bind(bind_addr, shared_key, PeerRole::Client).await else {
+                notify_error(&jvm, &cb_ref, "Failed to bind Android UDP socket");
+                return;
+            };
+            let endpoint = Arc::new(endpoint);
+
+            let lan_addr = match discover_lan_host(
+                &ticket.host_public_key_b64,
+                std::time::Duration::from_millis(400),
+            )
+            .await
+            {
+                Some(a) => Some(a),
+                None => format!("{}:{}", ticket.lan_hint, ticket.udp_port).parse().ok(),
+            };
+            let wan_addr: Option<std::net::SocketAddr> = ticket
+                .wan_endpoint
+                .as_deref()
+                .and_then(|s| s.parse().ok());
+
+            let hello = Packet::HandshakeHello {
+                client_name: name_str,
+                device: profile,
+                requested_max_height: requested_height.max(360) as u32,
+                requested_fps: requested_fps.max(30) as u32,
+            };
+            if let Some(a) = lan_addr {
+                let _ = endpoint.send_packet(&hello, a).await;
+            }
+            if let Some(a) = wan_addr {
+                let _ = endpoint.send_nat_punch(a, 0x5647_4333).await;
+                let _ = endpoint.send_packet(&hello, a).await;
+            }
+
+            let mut host_addr = None;
+            let mut path = ConnectionPath::LanDirect;
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(6);
+            while let Some(rem) = deadline.checked_duration_since(tokio::time::Instant::now()) {
+                match tokio::time::timeout(rem, endpoint.recv_packet()).await {
+                    Ok(Ok((Packet::HandshakeAck { host_name, negotiated, encoder_backend }, peer))) => {
+                        host_addr = Some(peer);
+                        if Some(peer) == wan_addr && Some(peer) != lan_addr {
+                            path = ConnectionPath::WanP2p;
+                        }
+                        notify_connected(
+                            &jvm,
+                            &cb_ref,
+                            &host_name,
+                            &encoder_backend,
+                            if path == ConnectionPath::WanP2p { "WAN P2P" } else { "LAN Direct" },
+                            negotiated.width as i32,
+                            negotiated.height as i32,
+                            negotiated.fps as i32,
+                        );
+                        let _ = endpoint.send_packet(&Packet::LibraryRequest, peer).await;
+                        break;
+                    }
+                    Ok(Ok((Packet::NatPunch { .. }, _))) => continue,
+                    _ => break,
+                }
+            }
+
+            let Some(peer) = host_addr else {
+                notify_error(&jvm, &cb_ref, "Host unreachable over LAN and WAN STUN");
+                return;
+            };
+
+            let mut reassembler = FrameReassembler::new();
+            let mut pad_seq = 0u32;
+            let mut telemetry_tick = tokio::time::interval(std::time::Duration::from_secs(1));
+            let mut fps_counter = 0i32;
+
+            while run_bg.load(Ordering::SeqCst) {
+                tokio::select! {
+                    _ = telemetry_tick.tick() => {
+                        let _ = endpoint.send_packet(&Packet::TelemetryFeedback(NetworkTelemetry {
+                            rtt_ms: 4.0,
+                            jitter_ms: 1.0,
+                            packet_loss_pct: 0.0,
+                            decode_ms: 8.0,
+                            client_queue_frames: 0,
+                        }), peer).await;
+                        notify_fps(&jvm, &cb_ref, fps_counter);
+                        fps_counter = 0;
+                    }
+                    cmd = rx.recv() => {
+                        match cmd {
+                            Some(ClientCommand::LaunchGame { game_id, mode }) => {
+                                let _ = endpoint.send_packet(&Packet::LaunchGame { game_id, mode }, peer).await;
+                            }
+                            Some(ClientCommand::AddManualGame { title, exe_path }) => {
+                                let _ = endpoint.send_packet(&Packet::AddManualGame {
+                                    title,
+                                    executable_path: exe_path,
+                                    cover_path: None,
+                                }, peer).await;
+                            }
+                            Some(ClientCommand::StartStream { width, height, fps, codec }) => {
+                                let _ = endpoint.send_packet(&Packet::StartStream {
+                                    width,
+                                    height,
+                                    fps,
+                                    max_frames: 0,
+                                    codec,
+                                }, peer).await;
+                            }
+                            Some(ClientCommand::Gamepad(state)) => {
+                                pad_seq = pad_seq.wrapping_add(1);
+                                let _ = endpoint.send_packet(&Packet::GamepadInput { seq: pad_seq, state }, peer).await;
+                            }
+                            Some(ClientCommand::Stop) | None => {
+                                let _ = endpoint.send_packet(&Packet::StopSession, peer).await;
+                                break;
+                            }
+                        }
+                    }
+                    recv = endpoint.recv_packet() => {
+                        if let Ok((packet, _)) = recv {
+                            match packet {
+                                Packet::LibraryResponse { games } => {
+                                    if let Ok(json) = serde_json::to_string(&games) {
+                                        notify_string(&jvm, &cb_ref, "onLibraryJson", &json);
+                                    }
+                                }
+                                Packet::SessionStateUpdate(state) => {
+                                    if let Ok(json) = serde_json::to_string(&state) {
+                                        notify_string(&jvm, &cb_ref, "onSessionStateJson", &json);
+                                    }
+                                }
+                                Packet::VideoShard(shard) => {
+                                    if let Some(frame) = reassembler.push_shard(shard) {
+                                        fps_counter += 1;
+                                        let codec_id = match frame.codec {
+                                            VideoCodecFormat::H264AnnexB => 1,
+                                            VideoCodecFormat::HevcAnnexB => 2,
+                                            VideoCodecFormat::JpegBaseline => 0,
+                                        };
+                                        notify_video_frame(
+                                            &jvm,
+                                            &cb_ref,
+                                            &frame.data,
+                                            i32::from(frame.width),
+                                            i32::from(frame.height),
+                                            codec_id,
+                                            frame.is_keyframe,
+                                        );
+                                    }
+                                }
+                                Packet::AudioFrame(audio) => {
+                                    let pcm = decode_stereo_ima_adpcm(&audio.payload);
+                                    if !pcm.is_empty() {
+                                        notify_audio_pcm(&jvm, &cb_ref, &pcm, audio.sample_rate_hz as i32);
+                                    }
+                                }
+                                Packet::AbrUpdate(dec) => {
+                                    notify_abr(&jvm, &cb_ref, dec.target_bitrate_kbps as i32, i32::from(dec.fec_percentage));
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+            }
+        });
+    });
+
+    let handle = Box::new(SessionHandle { tx, running });
+    Box::into_raw(handle) as jlong
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_alwyyyy_voyagergc_VoyagerBridge_nativeLaunchGame<'a>(
+    mut env: JNIEnv<'a>,
+    _class: JClass<'a>,
+    handle_ptr: jlong,
+    game_id_str: JString<'a>,
+    mode_code: jint,
+) {
+    if handle_ptr == 0 {
+        return;
+    }
+    let handle = unsafe { &*(handle_ptr as *const SessionHandle) };
+    if let Ok(s) = env.get_string(&game_id_str) {
+        if let Ok(game_id) = Uuid::parse_str(&s.to_string_lossy()) {
+            let mode = match mode_code {
+                1 => LaunchMode::GhostBackground,
+                2 => LaunchMode::Desktop,
+                _ => LaunchMode::PrivateMonitorOff,
+            };
+            let _ = handle.tx.send(ClientCommand::LaunchGame { game_id, mode });
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_alwyyyy_voyagergc_VoyagerBridge_nativeAddManualGame<'a>(
+    mut env: JNIEnv<'a>,
+    _class: JClass<'a>,
+    handle_ptr: jlong,
+    title: JString<'a>,
+    exe_path: JString<'a>,
+) {
+    if handle_ptr == 0 {
+        return;
+    }
+    let handle = unsafe { &*(handle_ptr as *const SessionHandle) };
+    if let (Ok(t), Ok(p)) = (env.get_string(&title), env.get_string(&exe_path)) {
+        let _ = handle.tx.send(ClientCommand::AddManualGame {
+            title: t.to_string_lossy().into_owned(),
+            exe_path: p.to_string_lossy().into_owned(),
+        });
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_alwyyyy_voyagergc_VoyagerBridge_nativeStartStream(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle_ptr: jlong,
+    width: jint,
+    height: jint,
+    fps: jint,
+    prefer_h264: jboolean,
+) {
+    if handle_ptr == 0 {
+        return;
+    }
+    let handle = unsafe { &*(handle_ptr as *const SessionHandle) };
+    let codec = if prefer_h264 != 0 {
+        VideoCodecFormat::H264AnnexB
+    } else {
+        VideoCodecFormat::JpegBaseline
+    };
+    let _ = handle.tx.send(ClientCommand::StartStream {
+        width: width.clamp(320, 1920) as u16,
+        height: height.clamp(180, 1080) as u16,
+        fps: fps.clamp(15, 60) as u8,
+        codec,
+    });
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_alwyyyy_voyagergc_VoyagerBridge_nativeSendGamepad(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle_ptr: jlong,
+    buttons_mask: jint,
+    lt: jint,
+    rt: jint,
+    lx: jint,
+    ly: jint,
+    rx: jint,
+    ry: jint,
+) {
+    if handle_ptr == 0 {
+        return;
+    }
+    let handle = unsafe { &*(handle_ptr as *const SessionHandle) };
+    let _ = handle.tx.send(ClientCommand::Gamepad(GamepadState {
+        buttons_mask: buttons_mask as u32,
+        left_trigger: lt.clamp(0, 255) as u8,
+        right_trigger: rt.clamp(0, 255) as u8,
+        left_stick_x: lx.clamp(-32768, 32767) as i16,
+        left_stick_y: ly.clamp(-32768, 32767) as i16,
+        right_stick_x: rx.clamp(-32768, 32767) as i16,
+        right_stick_y: ry.clamp(-32768, 32767) as i16,
+    }));
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_alwyyyy_voyagergc_VoyagerBridge_nativeStopSession(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle_ptr: jlong,
+) {
+    if handle_ptr == 0 {
+        return;
+    }
+    let handle = unsafe { Box::from_raw(handle_ptr as *mut SessionHandle) };
+    handle.running.store(false, Ordering::SeqCst);
+    let _ = handle.tx.send(ClientCommand::Stop);
+}
+
+fn notify_connected(
+    jvm: &jni::JavaVM,
+    cb: &GlobalRef,
+    host: &str,
+    encoder: &str,
+    path: &str,
+    w: i32,
+    h: i32,
+    fps: i32,
+) {
+    if let Ok(mut env) = jvm.attach_current_thread() {
+        if let (Ok(jh), Ok(je), Ok(jp)) = (
+            env.new_string(host),
+            env.new_string(encoder),
+            env.new_string(path),
+        ) {
+            let _ = env.call_method(
+                cb.as_obj(),
+                "onConnected",
+                "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;III)V",
+                &[
+                    JValue::Object(&jh),
+                    JValue::Object(&je),
+                    JValue::Object(&jp),
+                    JValue::Int(w),
+                    JValue::Int(h),
+                    JValue::Int(fps),
+                ],
+            );
+        }
+    }
+}
+
+fn notify_error(jvm: &jni::JavaVM, cb: &GlobalRef, msg: &str) {
+    notify_string(jvm, cb, "onError", msg);
+}
+
+fn notify_string(jvm: &jni::JavaVM, cb: &GlobalRef, method: &str, payload: &str) {
+    if let Ok(mut env) = jvm.attach_current_thread() {
+        if let Ok(js) = env.new_string(payload) {
+            let _ = env.call_method(
+                cb.as_obj(),
+                method,
+                "(Ljava/lang/String;)V",
+                &[JValue::Object(&js)],
+            );
+        }
+    }
+}
+
+fn notify_video_frame(
+    jvm: &jni::JavaVM,
+    cb: &GlobalRef,
+    bytes: &[u8],
+    width: i32,
+    height: i32,
+    codec_id: i32,
+    is_keyframe: bool,
+) {
+    if let Ok(mut env) = jvm.attach_current_thread() {
+        if let Ok(arr) = env.byte_array_from_slice(bytes) {
+            let _ = env.call_method(
+                cb.as_obj(),
+                "onVideoFrame",
+                "([BIIIZ)V",
+                &[
+                    JValue::Object(&arr),
+                    JValue::Int(width),
+                    JValue::Int(height),
+                    JValue::Int(codec_id),
+                    JValue::Bool(u8::from(is_keyframe)),
+                ],
+            );
+        }
+    }
+}
+
+fn notify_audio_pcm(jvm: &jni::JavaVM, cb: &GlobalRef, pcm: &[i16], sample_rate: i32) {
+    if let Ok(mut env) = jvm.attach_current_thread() {
+        if let Ok(arr) = env.new_short_array(pcm.len() as i32) {
+            if env.set_short_array_region(&arr, 0, pcm).is_ok() {
+                let _ = env.call_method(
+                    cb.as_obj(),
+                    "onAudioPcm",
+                    "([SI)V",
+                    &[JValue::Object(&arr), JValue::Int(sample_rate)],
+                );
+            }
+        }
+    }
+}
+
+fn notify_abr(jvm: &jni::JavaVM, cb: &GlobalRef, bitrate_kbps: i32, fec_pct: i32) {
+    if let Ok(mut env) = jvm.attach_current_thread() {
+        let _ = env.call_method(
+            cb.as_obj(),
+            "onAbrUpdate",
+            "(II)V",
+            &[JValue::Int(bitrate_kbps), JValue::Int(fec_pct)],
+        );
+    }
+}
+
+fn notify_fps(jvm: &jni::JavaVM, cb: &GlobalRef, fps: i32) {
+    if let Ok(mut env) = jvm.attach_current_thread() {
+        let _ = env.call_method(cb.as_obj(), "onFpsTick", "(I)V", &[JValue::Int(fps)]);
+    }
+}

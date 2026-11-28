@@ -1,6 +1,5 @@
 package dev.alwyyyy.voyagergc
 
-import android.media.MediaCodecInfo
 import android.media.MediaCodecList
 import android.os.Build
 
@@ -13,9 +12,20 @@ data class HardwareDecoderCapabilities(
     val supportsAv1: Boolean,
 )
 
+interface VoyagerSessionCallback {
+    fun onConnected(hostName: String, encoderBackend: String, path: String, width: Int, height: Int, fps: Int)
+    fun onError(message: String)
+    fun onLibraryJson(json: String)
+    fun onSessionStateJson(json: String)
+    fun onVideoFrame(data: ByteArray, width: Int, height: Int, codecId: Int, isKeyframe: Boolean)
+    fun onAudioPcm(samples: ShortArray, sampleRate: Int)
+    fun onAbrUpdate(bitrateKbps: Int, fecPercentage: Int)
+    fun onFpsTick(fps: Int)
+}
+
 /**
- * Probes real Android MediaCodec hardware decoder limits so Voyager GC never requests
- * an unsupported resolution/FPS combination (preventing Error -5 on mid-range SoCs).
+ * Probes real Android MediaCodec hardware decoder limits and binds directly to the Rust
+ * `libvoyager_client_core.so` JNI transport, XOR-FEC reassembler, and IMA-ADPCM audio decoder.
  */
 object VoyagerBridge {
     private const val MIME_HEVC = "video/hevc"
@@ -77,13 +87,59 @@ object VoyagerBridge {
         )
     }
 
-    /**
-     * Native Rust library loader (`libvoyager_client_core.so` built with cargo-ndk).
-     */
+    fun buildDeviceProfileJson(caps: HardwareDecoderCapabilities, screenW: Int, screenH: Int): String {
+        val safeModel = caps.modelName.replace("\"", "'")
+        val maxPixelsPerSec = caps.maxWidth.toLong() * caps.maxHeight.toLong() * caps.maxFpsAt1080p.toLong()
+        return """
+            {
+              "model_name": "$safeModel",
+              "screen_width": $screenW,
+              "screen_height": $screenH,
+              "max_decode_width": ${caps.maxWidth},
+              "max_decode_height": ${caps.maxHeight},
+              "max_decode_fps": ${caps.maxFpsAt1080p},
+              "max_pixels_per_sec": $maxPixelsPerSec,
+              "supports_hevc": ${caps.supportsHevc},
+              "supports_av1": ${caps.supportsAv1},
+              "shared_24ghz_wifi_bt": true
+            }
+        """.trimIndent()
+    }
+
     fun tryLoadNativeEngine(): Boolean = try {
         System.loadLibrary("voyager_client_core")
         true
     } catch (_: UnsatisfiedLinkError) {
         false
     }
+
+    external fun nativeNegotiateProfile(profileJson: String, requestedHeight: Int, requestedFps: Int): String?
+
+    external fun nativeStartSession(
+        ticketUri: String,
+        clientName: String,
+        profileJson: String,
+        requestedHeight: Int,
+        requestedFps: Int,
+        callback: VoyagerSessionCallback,
+    ): Long
+
+    external fun nativeLaunchGame(handle: Long, gameId: String, modeCode: Int)
+
+    external fun nativeAddManualGame(handle: Long, title: String, exePath: String)
+
+    external fun nativeStartStream(handle: Long, width: Int, height: Int, fps: Int, preferH264: Boolean)
+
+    external fun nativeSendGamepad(
+        handle: Long,
+        buttonsMask: Int,
+        lt: Int,
+        rt: Int,
+        lx: Int,
+        ly: Int,
+        rx: Int,
+        ry: Int,
+    )
+
+    external fun nativeStopSession(handle: Long)
 }

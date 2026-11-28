@@ -1,7 +1,7 @@
 use crate::abr::{AbrDecision, NetworkTelemetry};
 use crate::device::{DeviceProfile, NegotiatedStreamTarget};
 use crate::library::{GameEntry, LaunchMode};
-use crate::media::{AudioFramePacket, VideoChunkPacket};
+use crate::media::{AudioFramePacket, VideoChunkPacket, VideoCodecFormat};
 use crate::{PROTOCOL_MAGIC, PROTOCOL_VERSION};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -92,6 +92,7 @@ pub enum Packet {
         height: u16,
         fps: u8,
         max_frames: u32,
+        codec: VideoCodecFormat,
     },
     StopStream,
     VideoShard(VideoChunkPacket),

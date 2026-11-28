@@ -1,4 +1,5 @@
 pub mod abr;
+pub mod audio_codec;
 pub mod device;
 pub mod library;
 pub mod media;

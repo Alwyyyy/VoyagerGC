@@ -4,6 +4,8 @@ import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.SurfaceHolder
+import android.view.SurfaceView
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -22,15 +24,20 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import org.json.JSONArray
+import org.json.JSONObject
 
 private enum class ConsoleView { LIBRARY, SPLASH_LOADING, IN_GAME }
 
-private enum class MobileLaunchMode(val label: String) {
-    PRIVATE_MONITOR_OFF("Private (Monitor Off)"),
-    GHOST_BACKGROUND("Ghost (Second Screen)"),
+private enum class MobileLaunchMode(val code: Int, val label: String) {
+    PRIVATE_MONITOR_OFF(0, "Private (Monitor Off)"),
+    GHOST_BACKGROUND(1, "Ghost (Second Screen)"),
+    DESKTOP(2, "Desktop"),
 }
 
 private data class LibraryGameCard(
+    val id: String,
     val title: String,
     val tag: String,
     val launchTarget: String,
@@ -38,11 +45,13 @@ private data class LibraryGameCard(
 
 class MainActivity : ComponentActivity() {
     private lateinit var gamepadHandler: GamepadHandler
+    private val videoDecoder = VideoSurfaceDecoder()
+    private val audioPlayer = AudioStreamPlayer()
+    private var nativeHandle: Long = 0L
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // Extend edge-to-edge into camera cutout so 20:9 displays fill without side black bars.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             window.attributes.layoutInDisplayCutoutMode =
                 WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
@@ -51,13 +60,37 @@ class MainActivity : ComponentActivity() {
 
         val decoderCaps = VoyagerBridge.probeHardwareDecoder()
         val nativeLoaded = VoyagerBridge.tryLoadNativeEngine()
+        val metrics = resources.displayMetrics
+        val screenW = maxOf(metrics.widthPixels, metrics.heightPixels)
+        val screenH = minOf(metrics.widthPixels, metrics.heightPixels)
+        val profileJson = VoyagerBridge.buildDeviceProfileJson(decoderCaps, screenW, screenH)
 
-        gamepadHandler = GamepadHandler {
-            // Forward compact GamepadState directly to Rust JNI transport session.
+        gamepadHandler = GamepadHandler { state ->
+            val h = nativeHandle
+            if (nativeLoaded && h != 0L) {
+                VoyagerBridge.nativeSendGamepad(
+                    h,
+                    state.buttonsMask,
+                    state.leftTrigger,
+                    state.rightTrigger,
+                    state.leftStickX.toInt(),
+                    state.leftStickY.toInt(),
+                    state.rightStickX.toInt(),
+                    state.rightStickY.toInt(),
+                )
+            }
         }
 
         setContent {
-            VoyagerConsoleRoot(decoderCaps = decoderCaps, nativeLoaded = nativeLoaded)
+            VoyagerConsoleRoot(
+                decoderCaps = decoderCaps,
+                nativeLoaded = nativeLoaded,
+                profileJson = profileJson,
+                videoDecoder = videoDecoder,
+                audioPlayer = audioPlayer,
+                onHandleChanged = { nativeHandle = it },
+                runOnUi = { block -> runOnUiThread(block) },
+            )
         }
     }
 
@@ -70,31 +103,180 @@ class MainActivity : ComponentActivity() {
         if (gamepadHandler.handleMotionEvent(event)) return true
         return super.dispatchGenericMotionEvent(event)
     }
+
+    override fun onDestroy() {
+        val h = nativeHandle
+        nativeHandle = 0L
+        if (h != 0L) {
+            try {
+                VoyagerBridge.nativeStopSession(h)
+            } catch (_: Throwable) {
+            }
+        }
+        videoDecoder.release()
+        audioPlayer.release()
+        super.onDestroy()
+    }
 }
 
 @Composable
 private fun VoyagerConsoleRoot(
     decoderCaps: HardwareDecoderCapabilities,
     nativeLoaded: Boolean,
+    profileJson: String,
+    videoDecoder: VideoSurfaceDecoder,
+    audioPlayer: AudioStreamPlayer,
+    onHandleChanged: (Long) -> Unit,
+    runOnUi: (() -> Unit) -> Unit,
 ) {
     var view by remember { mutableStateOf(ConsoleView.LIBRARY) }
     var selectedMode by remember { mutableStateOf(MobileLaunchMode.PRIVATE_MONITOR_OFF) }
     var activeGame by remember { mutableStateOf<LibraryGameCard?>(null) }
     var showAddDialog by remember { mutableStateOf(false) }
+    var showPairDialog by remember { mutableStateOf(false) }
+    var ticketInput by remember { mutableStateOf("") }
     var newGameTitle by remember { mutableStateOf("") }
     var newGameExe by remember { mutableStateOf("") }
 
+    var sessionHandle by remember { mutableLongStateOf(0L) }
+    var hostStatus by remember { mutableStateOf("Not paired (Tap Pair PC Host)") }
+    var connectionPath by remember { mutableStateOf("Offline") }
+    var negotiatedW by remember { mutableIntStateOf(1280) }
+    var negotiatedH by remember { mutableIntStateOf(720) }
+    var negotiatedFps by remember { mutableIntStateOf(60) }
+    var liveFps by remember { mutableIntStateOf(0) }
+    var liveBitrateKbps by remember { mutableIntStateOf(7000) }
+    var liveFecPct by remember { mutableIntStateOf(10) }
+    var splashStatus by remember { mutableStateOf("Starting game on host...") }
+
     val games = remember {
         mutableStateListOf(
-            LibraryGameCard("Resident Evil 3", "Steam / Auto-Scan", "steam://rungameid/952060"),
-            LibraryGameCard("DAVE THE DIVER", "Steam / Auto-Scan", "steam://rungameid/1868140"),
-            LibraryGameCard("Stardew Valley", "Steam / Auto-Scan", "steam://rungameid/413150"),
+            LibraryGameCard("demo-1", "Resident Evil 3", "Steam / Demo", "steam://rungameid/952060"),
+            LibraryGameCard("demo-2", "DAVE THE DIVER", "Steam / Demo", "steam://rungameid/1868140"),
+            LibraryGameCard("demo-3", "Stardew Valley", "Steam / Demo", "steam://rungameid/413150"),
         )
     }
 
     val bg = Color(0xFF0A0E17)
-    val surface = Color(0xFF141B2D)
+    val surfaceColor = Color(0xFF141B2D)
     val accent = Color(0xFF38BDF8)
+
+    fun connectWithTicket(uri: String) {
+        if (!nativeLoaded) {
+            hostStatus = "Native Rust library not loaded on this ABI"
+            return
+        }
+        if (sessionHandle != 0L) {
+            VoyagerBridge.nativeStopSession(sessionHandle)
+            sessionHandle = 0L
+            onHandleChanged(0L)
+        }
+        hostStatus = "Connecting (LAN Direct + WAN STUN race)..."
+        val cb = object : VoyagerSessionCallback {
+            override fun onConnected(
+                hostName: String,
+                encoderBackend: String,
+                path: String,
+                width: Int,
+                height: Int,
+                fps: Int,
+            ) {
+                runOnUi {
+                    hostStatus = "$hostName ($encoderBackend)"
+                    connectionPath = path
+                    negotiatedW = width
+                    negotiatedH = height
+                    negotiatedFps = fps
+                }
+            }
+
+            override fun onError(message: String) {
+                runOnUi {
+                    hostStatus = "Error: $message"
+                    connectionPath = "Offline"
+                }
+            }
+
+            override fun onLibraryJson(json: String) {
+                runOnUi {
+                    try {
+                        val arr = JSONArray(json)
+                        games.clear()
+                        for (i in 0 until arr.length()) {
+                            val obj = arr.getJSONObject(i)
+                            games.add(
+                                LibraryGameCard(
+                                    id = obj.optString("id"),
+                                    title = obj.optString("title"),
+                                    tag = obj.optString("source", "Steam"),
+                                    launchTarget = obj.optString("launch_target"),
+                                ),
+                            )
+                        }
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
+
+            override fun onSessionStateJson(json: String) {
+                runOnUi {
+                    try {
+                        val obj = JSONObject(json)
+                        when {
+                            obj.has("LaunchingSplash") -> {
+                                splashStatus = obj.getJSONObject("LaunchingSplash").optString("status_text", "Launching...")
+                                view = ConsoleView.SPLASH_LOADING
+                            }
+                            obj.has("WaitingForWindow") -> {
+                                splashStatus = "Waiting for game window to render..."
+                                view = ConsoleView.SPLASH_LOADING
+                            }
+                            obj.has("InGame") -> {
+                                view = ConsoleView.IN_GAME
+                                if (sessionHandle != 0L) {
+                                    VoyagerBridge.nativeStartStream(sessionHandle, negotiatedW, negotiatedH, 30, true)
+                                }
+                            }
+                        }
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
+
+            override fun onVideoFrame(data: ByteArray, width: Int, height: Int, codecId: Int, isKeyframe: Boolean) {
+                videoDecoder.submitFrame(data, width, height, codecId, isKeyframe)
+            }
+
+            override fun onAudioPcm(samples: ShortArray, sampleRate: Int) {
+                audioPlayer.submitPcm(samples, sampleRate)
+            }
+
+            override fun onAbrUpdate(bitrateKbps: Int, fecPercentage: Int) {
+                runOnUi {
+                    liveBitrateKbps = bitrateKbps
+                    liveFecPct = fecPercentage
+                }
+            }
+
+            override fun onFpsTick(fps: Int) {
+                runOnUi { liveFps = fps }
+            }
+        }
+
+        val handle = VoyagerBridge.nativeStartSession(
+            uri.trim(),
+            decoderCaps.modelName,
+            profileJson,
+            720,
+            60,
+            cb,
+        )
+        sessionHandle = handle
+        onHandleChanged(handle)
+        if (handle == 0L) {
+            hostStatus = "Invalid voyager://v1/... pairing ticket"
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -119,7 +301,7 @@ private fun VoyagerConsoleRoot(
                                 letterSpacing = 2.sp,
                             )
                             Text(
-                                text = "${decoderCaps.modelName} | Safe Cap: ${decoderCaps.maxWidth}x${decoderCaps.maxHeight} @ ${decoderCaps.maxFpsAt1080p}fps | Core: ${if (nativeLoaded) "Rust JNI" else "Ready"}",
+                                text = "$hostStatus | Path: $connectionPath | Engine: ${if (nativeLoaded) "Rust ARM64 JNI" else "UI Preview"}",
                                 color = Color(0xFF94A3B8),
                                 fontSize = 12.sp,
                             )
@@ -131,7 +313,7 @@ private fun VoyagerConsoleRoot(
                                 Box(
                                     modifier = Modifier
                                         .background(
-                                            if (active) accent.copy(alpha = 0.2f) else surface,
+                                            if (active) accent.copy(alpha = 0.2f) else surfaceColor,
                                             RoundedCornerShape(8.dp),
                                         )
                                         .border(
@@ -140,23 +322,32 @@ private fun VoyagerConsoleRoot(
                                             RoundedCornerShape(8.dp),
                                         )
                                         .clickable { selectedMode = mode }
-                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
                                 ) {
                                     Text(
                                         text = mode.label,
                                         color = if (active) accent else Color(0xFFCBD5E1),
-                                        fontSize = 12.sp,
+                                        fontSize = 11.sp,
                                     )
                                 }
                             }
                             Box(
                                 modifier = Modifier
-                                    .background(surface, RoundedCornerShape(8.dp))
+                                    .background(accent.copy(alpha = 0.2f), RoundedCornerShape(8.dp))
+                                    .border(1.dp, accent, RoundedCornerShape(8.dp))
+                                    .clickable { showPairDialog = true }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                            ) {
+                                Text(text = "Pair PC Host", color = accent, fontSize = 11.sp)
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .background(surfaceColor, RoundedCornerShape(8.dp))
                                     .border(1.dp, Color(0xFF334155), RoundedCornerShape(8.dp))
                                     .clickable { showAddDialog = true }
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
                             ) {
-                                Text(text = "+ Add Game", color = Color.White, fontSize = 12.sp)
+                                Text(text = "+ Add Game", color = Color.White, fontSize = 11.sp)
                             }
                         }
                     }
@@ -170,11 +361,15 @@ private fun VoyagerConsoleRoot(
                                 modifier = Modifier
                                     .width(210.dp)
                                     .height(155.dp)
-                                    .background(surface, RoundedCornerShape(14.dp))
+                                    .background(surfaceColor, RoundedCornerShape(14.dp))
                                     .border(1.dp, Color(0xFF26344F), RoundedCornerShape(14.dp))
                                     .clickable {
                                         activeGame = game
+                                        splashStatus = "Starting ${game.title} (${selectedMode.label})..."
                                         view = ConsoleView.SPLASH_LOADING
+                                        if (nativeLoaded && sessionHandle != 0L) {
+                                            VoyagerBridge.nativeLaunchGame(sessionHandle, game.id, selectedMode.code)
+                                        }
                                     }
                                     .padding(16.dp),
                                 verticalArrangement = Arrangement.SpaceBetween,
@@ -194,11 +389,25 @@ private fun VoyagerConsoleRoot(
                         }
                     }
 
-                    Text(
-                        text = "Zero-Desktop Mode | LAN Direct + WAN STUN P2P | Dynamic XOR-FEC Active",
-                        color = Color(0xFF64748B),
-                        fontSize = 12.sp,
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "${decoderCaps.modelName} | Safe Cap: ${decoderCaps.maxWidth}x${decoderCaps.maxHeight}@${decoderCaps.maxFpsAt1080p}fps | H.264 HW + XOR-FEC",
+                            color = Color(0xFF64748B),
+                            fontSize = 11.sp,
+                        )
+                        if (sessionHandle != 0L) {
+                            OutlinedButton(onClick = {
+                                view = ConsoleView.IN_GAME
+                                VoyagerBridge.nativeStartStream(sessionHandle, negotiatedW, negotiatedH, 30, true)
+                            }) {
+                                Text("Live Stream Now", fontSize = 12.sp)
+                            }
+                        }
+                    }
                 }
             }
 
@@ -216,14 +425,19 @@ private fun VoyagerConsoleRoot(
                     )
                     Spacer(modifier = Modifier.height(10.dp))
                     Text(
-                        text = "Starting game on host (${selectedMode.label}): desktop stays hidden until window renders.",
+                        text = splashStatus,
                         color = Color(0xFF94A3B8),
                         fontSize = 14.sp,
                     )
                     Spacer(modifier = Modifier.height(20.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Button(onClick = { view = ConsoleView.IN_GAME }) {
-                            Text("Enter Stream Surface")
+                        Button(onClick = {
+                            view = ConsoleView.IN_GAME
+                            if (nativeLoaded && sessionHandle != 0L) {
+                                VoyagerBridge.nativeStartStream(sessionHandle, negotiatedW, negotiatedH, 30, true)
+                            }
+                        }) {
+                            Text("Open Stream Surface")
                         }
                         OutlinedButton(onClick = { view = ConsoleView.LIBRARY }) {
                             Text("Back to Library")
@@ -234,9 +448,29 @@ private fun VoyagerConsoleRoot(
 
             ConsoleView.IN_GAME -> {
                 Box(modifier = Modifier.fillMaxSize()) {
+                    AndroidView(
+                        modifier = Modifier.fillMaxSize(),
+                        factory = { ctx ->
+                            SurfaceView(ctx).apply {
+                                holder.addCallback(object : SurfaceHolder.Callback {
+                                    override fun surfaceCreated(h: SurfaceHolder) {
+                                        videoDecoder.attachSurface(h.surface)
+                                    }
+
+                                    override fun surfaceChanged(h: SurfaceHolder, f: Int, w: Int, ht: Int) {
+                                        videoDecoder.attachSurface(h.surface)
+                                    }
+
+                                    override fun surfaceDestroyed(h: SurfaceHolder) {
+                                        videoDecoder.attachSurface(null)
+                                    }
+                                })
+                            }
+                        },
+                    )
                     Text(
-                        text = "${activeGame?.title ?: "Session"} | Surface Active | XOR-FEC + ABR",
-                        color = Color(0xFF94A3B8),
+                        text = "${activeGame?.title ?: "Live Stream"} | $connectionPath | ${liveFps}fps | ${liveBitrateKbps} kbps | FEC $liveFecPct%",
+                        color = Color.White,
                         fontSize = 12.sp,
                         modifier = Modifier
                             .align(Alignment.TopStart)
@@ -244,13 +478,46 @@ private fun VoyagerConsoleRoot(
                             .padding(horizontal = 10.dp, vertical = 6.dp),
                     )
                     OutlinedButton(
-                        onClick = { view = ConsoleView.LIBRARY },
+                        onClick = {
+                            videoDecoder.stopCodec()
+                            view = ConsoleView.LIBRARY
+                        },
                         modifier = Modifier.align(Alignment.TopEnd),
                     ) {
                         Text("Exit Session")
                     }
                 }
             }
+        }
+
+        if (showPairDialog) {
+            AlertDialog(
+                onDismissRequest = { showPairDialog = false },
+                title = { Text("Pair with Voyager GC Host") },
+                text = {
+                    OutlinedTextField(
+                        value = ticketInput,
+                        onValueChange = { ticketInput = it },
+                        label = { Text("Paste voyager://v1/... ticket URI") },
+                        maxLines = 4,
+                    )
+                },
+                confirmButton = {
+                    Button(onClick = {
+                        if (ticketInput.isNotBlank()) {
+                            connectWithTicket(ticketInput)
+                            showPairDialog = false
+                        }
+                    }) {
+                        Text("Connect")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showPairDialog = false }) {
+                        Text("Cancel")
+                    }
+                },
+            )
         }
 
         if (showAddDialog) {
@@ -276,7 +543,13 @@ private fun VoyagerConsoleRoot(
                 confirmButton = {
                     Button(onClick = {
                         if (newGameTitle.isNotBlank() && newGameExe.isNotBlank()) {
-                            games.add(LibraryGameCard(newGameTitle.trim(), "Manual", newGameExe.trim()))
+                            val t = newGameTitle.trim()
+                            val p = newGameExe.trim()
+                            if (nativeLoaded && sessionHandle != 0L) {
+                                VoyagerBridge.nativeAddManualGame(sessionHandle, t, p)
+                            } else {
+                                games.add(LibraryGameCard("manual-${games.size}", t, "Manual", p))
+                            }
                             newGameTitle = ""
                             newGameExe = ""
                             showAddDialog = false
