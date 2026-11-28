@@ -122,7 +122,8 @@ Measured on Windows 11 (`x86_64-pc-windows-msvc`, Rust `1.100.1`, AMD Radeon GPU
 
 ### Prerequisites
 
-- **Rust** (`stable`, edition 2021) with `rustfmt` and `clippy`. On Windows, use `x86_64-pc-windows-msvc`.
+- **Pre-built Downloads:** Download the Windows Setup Installer (`VoyagerGC-Setup-*-win64.exe`), standalone `.exe` binaries, or Android `.apk` from [GitHub Releases](https://github.com/Alwyyyy/VoyagerGC/releases).
+- **Rust** (`stable`, edition 2021) with `rustfmt` and `clippy` (if building from source). On Windows, use `x86_64-pc-windows-msvc`.
 - **Windows 10/11** for DXGI/GDI capture, Media Foundation H.264 encoding, WASAPI audio loopback, and Registry Steam scanning. All crates compile and pass tests on Linux CI as well.
 - **External signed Windows drivers** (recommended for full virtual controller and headless monitor support):
   - [ViGEmBus](https://github.com/nefarius/ViGEmBus)
