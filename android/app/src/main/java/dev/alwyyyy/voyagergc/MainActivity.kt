@@ -24,14 +24,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 private enum class ConsoleView { LIBRARY, SPLASH_LOADING, IN_GAME }
+
 private enum class MobileLaunchMode(val label: String) {
-    PRIVATE_MONITOR_OFF("Mode Pribadi (Monitor PC Mati)"),
-    GHOST_BACKGROUND("Mode Hantu (PC Tetap Bisa Dipakai)"),
+    PRIVATE_MONITOR_OFF("Private (Monitor Off)"),
+    GHOST_BACKGROUND("Ghost (Second Screen)"),
 }
 
 private data class LibraryGameCard(
     val title: String,
     val tag: String,
+    val launchTarget: String,
 )
 
 class MainActivity : ComponentActivity() {
@@ -78,12 +80,15 @@ private fun VoyagerConsoleRoot(
     var view by remember { mutableStateOf(ConsoleView.LIBRARY) }
     var selectedMode by remember { mutableStateOf(MobileLaunchMode.PRIVATE_MONITOR_OFF) }
     var activeGame by remember { mutableStateOf<LibraryGameCard?>(null) }
+    var showAddDialog by remember { mutableStateOf(false) }
+    var newGameTitle by remember { mutableStateOf("") }
+    var newGameExe by remember { mutableStateOf("") }
 
-    val sampleLibrary = remember {
-        listOf(
-            LibraryGameCard("Resident Evil 3", "Steam • Story"),
-            LibraryGameCard("DAVE THE DIVER", "Steam • Story"),
-            LibraryGameCard("Stardew Valley (Modded)", "SMAPI • Cozy"),
+    val games = remember {
+        mutableStateListOf(
+            LibraryGameCard("Resident Evil 3", "Steam / Auto-Scan", "steam://rungameid/952060"),
+            LibraryGameCard("DAVE THE DIVER", "Steam / Auto-Scan", "steam://rungameid/1868140"),
+            LibraryGameCard("Stardew Valley", "Steam / Auto-Scan", "steam://rungameid/413150"),
         )
     }
 
@@ -114,7 +119,7 @@ private fun VoyagerConsoleRoot(
                                 letterSpacing = 2.sp,
                             )
                             Text(
-                                text = "${decoderCaps.modelName} • Safe Cap: ${decoderCaps.maxWidth}x${decoderCaps.maxHeight} @ ${decoderCaps.maxFpsAt1080p}fps • Core: ${if (nativeLoaded) "Rust JNI" else "Ready"}",
+                                text = "${decoderCaps.modelName} | Safe Cap: ${decoderCaps.maxWidth}x${decoderCaps.maxHeight} @ ${decoderCaps.maxFpsAt1080p}fps | Core: ${if (nativeLoaded) "Rust JNI" else "Ready"}",
                                 color = Color(0xFF94A3B8),
                                 fontSize = 12.sp,
                             )
@@ -144,6 +149,15 @@ private fun VoyagerConsoleRoot(
                                     )
                                 }
                             }
+                            Box(
+                                modifier = Modifier
+                                    .background(surface, RoundedCornerShape(8.dp))
+                                    .border(1.dp, Color(0xFF334155), RoundedCornerShape(8.dp))
+                                    .clickable { showAddDialog = true }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                            ) {
+                                Text(text = "+ Add Game", color = Color.White, fontSize = 12.sp)
+                            }
                         }
                     }
 
@@ -151,7 +165,7 @@ private fun VoyagerConsoleRoot(
                         horizontalArrangement = Arrangement.spacedBy(16.dp),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        items(sampleLibrary) { game ->
+                        items(games) { game ->
                             Column(
                                 modifier = Modifier
                                     .width(210.dp)
@@ -181,7 +195,7 @@ private fun VoyagerConsoleRoot(
                     }
 
                     Text(
-                        text = "Zero-Desktop Mode • Adaptive Bitrate Active • Scan PC Host QR to Pair",
+                        text = "Zero-Desktop Mode | LAN Direct + WAN STUN P2P | Dynamic XOR-FEC Active",
                         color = Color(0xFF64748B),
                         fontSize = 12.sp,
                     )
@@ -202,22 +216,81 @@ private fun VoyagerConsoleRoot(
                     )
                     Spacer(modifier = Modifier.height(10.dp))
                     Text(
-                        text = "Menyiapkan game di PC (${selectedMode.label}) — desktop disembunyikan...",
+                        text = "Starting game on host (${selectedMode.label}): desktop stays hidden until window renders.",
                         color = Color(0xFF94A3B8),
                         fontSize = 14.sp,
                     )
                     Spacer(modifier = Modifier.height(20.dp))
-                    Button(onClick = { view = ConsoleView.LIBRARY }) {
-                        Text("Kembali ke Library")
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Button(onClick = { view = ConsoleView.IN_GAME }) {
+                            Text("Enter Stream Surface")
+                        }
+                        OutlinedButton(onClick = { view = ConsoleView.LIBRARY }) {
+                            Text("Back to Library")
+                        }
                     }
                 }
             }
 
             ConsoleView.IN_GAME -> {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text("Hardware Surface Active", color = Color.White)
+                Box(modifier = Modifier.fillMaxSize()) {
+                    Text(
+                        text = "${activeGame?.title ?: "Session"} | Surface Active | XOR-FEC + ABR",
+                        color = Color(0xFF94A3B8),
+                        fontSize = 12.sp,
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .background(Color(0xAA0A0E17), RoundedCornerShape(6.dp))
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                    )
+                    OutlinedButton(
+                        onClick = { view = ConsoleView.LIBRARY },
+                        modifier = Modifier.align(Alignment.TopEnd),
+                    ) {
+                        Text("Exit Session")
+                    }
                 }
             }
+        }
+
+        if (showAddDialog) {
+            AlertDialog(
+                onDismissRequest = { showAddDialog = false },
+                title = { Text("Add Custom Game") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = newGameTitle,
+                            onValueChange = { newGameTitle = it },
+                            label = { Text("Game Title") },
+                            singleLine = true,
+                        )
+                        OutlinedTextField(
+                            value = newGameExe,
+                            onValueChange = { newGameExe = it },
+                            label = { Text("Host Executable Path") },
+                            singleLine = true,
+                        )
+                    }
+                },
+                confirmButton = {
+                    Button(onClick = {
+                        if (newGameTitle.isNotBlank() && newGameExe.isNotBlank()) {
+                            games.add(LibraryGameCard(newGameTitle.trim(), "Manual", newGameExe.trim()))
+                            newGameTitle = ""
+                            newGameExe = ""
+                            showAddDialog = false
+                        }
+                    }) {
+                        Text("Add")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showAddDialog = false }) {
+                        Text("Cancel")
+                    }
+                },
+            )
         }
     }
 }

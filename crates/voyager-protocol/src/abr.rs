@@ -49,6 +49,7 @@ pub struct AbrDecision {
 pub struct AbrController {
     config: AbrConfig,
     current_bitrate_kbps: u32,
+    current_fec_percentage: u8,
     baseline_rtt_ms: f32,
     ewma_rtt_ms: f32,
     ewma_jitter_ms: f32,
@@ -63,6 +64,7 @@ impl AbrController {
         Self {
             config,
             current_bitrate_kbps: start,
+            current_fec_percentage: 10,
             baseline_rtt_ms: 0.0,
             ewma_rtt_ms: 0.0,
             ewma_jitter_ms: 0.0,
@@ -72,6 +74,10 @@ impl AbrController {
 
     pub fn current_bitrate_kbps(&self) -> u32 {
         self.current_bitrate_kbps
+    }
+
+    pub fn current_fec_percentage(&self) -> u8 {
+        self.current_fec_percentage
     }
 
     pub fn update(&mut self, sample: NetworkTelemetry) -> AbrDecision {
@@ -104,13 +110,14 @@ impl AbrController {
             self.stable_ticks = 0;
             let dropped = ((self.current_bitrate_kbps as f32) * 0.65) as u32;
             self.current_bitrate_kbps = dropped.max(self.config.min_bitrate_kbps);
+            self.current_fec_percentage = if sample.packet_loss_pct >= 5.0 {
+                25
+            } else {
+                20
+            };
             return AbrDecision {
                 target_bitrate_kbps: self.current_bitrate_kbps,
-                fec_percentage: if sample.packet_loss_pct >= 5.0 {
-                    25
-                } else {
-                    20
-                },
+                fec_percentage: self.current_fec_percentage,
                 request_idr_keyframe: sample.packet_loss_pct >= 5.0,
                 state: CongestionState::SevereCongestion,
             };
@@ -121,9 +128,10 @@ impl AbrController {
             let capped_max = (self.config.max_bitrate_kbps / 2).max(self.config.min_bitrate_kbps);
             let reduced = ((self.current_bitrate_kbps as f32) * 0.80) as u32;
             self.current_bitrate_kbps = reduced.clamp(self.config.min_bitrate_kbps, capped_max);
+            self.current_fec_percentage = 15;
             return AbrDecision {
                 target_bitrate_kbps: self.current_bitrate_kbps,
-                fec_percentage: 15,
+                fec_percentage: self.current_fec_percentage,
                 request_idr_keyframe: false,
                 state: CongestionState::CoexistenceThrottled,
             };
@@ -140,9 +148,10 @@ impl AbrController {
                 CongestionState::Stable
             };
 
+        self.current_fec_percentage = if sample.packet_loss_pct > 0.5 { 15 } else { 10 };
         AbrDecision {
             target_bitrate_kbps: self.current_bitrate_kbps,
-            fec_percentage: if sample.packet_loss_pct > 0.5 { 15 } else { 10 },
+            fec_percentage: self.current_fec_percentage,
             request_idr_keyframe: false,
             state,
         }

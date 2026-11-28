@@ -1,6 +1,7 @@
 use crate::abr::{AbrDecision, NetworkTelemetry};
 use crate::device::{DeviceProfile, NegotiatedStreamTarget};
 use crate::library::{GameEntry, LaunchMode};
+use crate::media::{AudioFramePacket, VideoChunkPacket};
 use crate::{PROTOCOL_MAGIC, PROTOCOL_VERSION};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -86,12 +87,17 @@ pub enum Packet {
     },
     TelemetryFeedback(NetworkTelemetry),
     AbrUpdate(AbrDecision),
-    VideoFrameChunk {
-        frame_id: u32,
-        chunk_index: u16,
-        total_chunks: u16,
-        is_keyframe: bool,
-        payload: Vec<u8>,
+    StartStream {
+        width: u16,
+        height: u16,
+        fps: u8,
+        max_frames: u32,
+    },
+    StopStream,
+    VideoShard(VideoChunkPacket),
+    AudioFrame(AudioFramePacket),
+    NatPunch {
+        nonce: u64,
     },
     Ping {
         client_time_us: u64,

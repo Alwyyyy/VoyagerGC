@@ -1,6 +1,7 @@
 pub mod abr;
 pub mod device;
 pub mod library;
+pub mod media;
 pub mod packet;
 pub mod pairing;
 

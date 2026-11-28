@@ -1,5 +1,7 @@
 use crate::crypto::{CryptoError, PeerRole, SessionCipher};
+use crate::wan::{discover_public_endpoint, WanDiscoveryResult};
 use std::net::SocketAddr;
+use std::time::Duration;
 use thiserror::Error;
 use tokio::net::UdpSocket;
 use voyager_protocol::packet::{decode_packet, encode_packet, Packet, WireError};
@@ -37,6 +39,20 @@ impl EncryptedUdpEndpoint {
 
     pub fn local_addr(&self) -> Result<SocketAddr, TransportError> {
         Ok(self.socket.local_addr()?)
+    }
+
+    /// Queries public STUN servers on this exact UDP socket to learn its external NAT-mapped address.
+    pub async fn discover_wan_endpoint(&self, timeout: Duration) -> Option<WanDiscoveryResult> {
+        discover_public_endpoint(&self.socket, timeout).await
+    }
+
+    /// Sends an authenticated UDP hole-punch packet to open stateful NAT pinholes before handshaking.
+    pub async fn send_nat_punch(
+        &self,
+        target: SocketAddr,
+        nonce: u64,
+    ) -> Result<usize, TransportError> {
+        self.send_packet(&Packet::NatPunch { nonce }, target).await
     }
 
     pub async fn send_packet(

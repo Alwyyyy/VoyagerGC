@@ -9,7 +9,7 @@ use voyager_protocol::pairing::PairingTicket;
 #[command(
     name = "voyager-gc-client",
     version,
-    about = "Voyager GC — Portable Rust Client Test CLI"
+    about = "Voyager GC: Portable Rust Client & Stream Benchmark CLI"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -26,6 +26,9 @@ enum Commands {
         height: u32,
         #[arg(long, default_value_t = 60)]
         fps: u32,
+        /// Optional number of live encrypted desktop frames to stream and verify
+        #[arg(long, default_value_t = 0)]
+        stream_frames: u32,
     },
 }
 
@@ -37,6 +40,7 @@ async fn main() -> Result<()> {
             ticket,
             height,
             fps,
+            stream_frames,
         } => {
             let parsed = PairingTicket::decode_uri(&ticket)?;
             let profile = DeviceProfile::midrange_20_9_60fps("CLI-Mobile-Emulator");
@@ -50,6 +54,7 @@ async fn main() -> Result<()> {
             .await?;
 
             println!("Connected to Host : {}", client.host_name);
+            println!("Connection Path   : {:?}", client.connection_path);
             println!("Host Encoder      : {}", client.encoder_backend);
             println!(
                 "Negotiated Stream : {}x{} @ {}fps ({:?}, initial {} kbps, bt_guard={})",
@@ -83,6 +88,34 @@ async fn main() -> Result<()> {
                 "ABR Decision      : {} kbps, FEC {}%, state={:?}",
                 abr.target_bitrate_kbps, abr.fec_percentage, abr.state
             );
+
+            if stream_frames > 0 {
+                let report = client
+                    .run_live_stream_benchmark(960, 540, 30, stream_frames)
+                    .await?;
+                println!("\n=== Live Encrypted Video + XOR-FEC Stream Benchmark ===");
+                println!(
+                    "Frames Received   : {}/{} (valid JPEG: {}, audio frames: {})",
+                    report.frames_received,
+                    stream_frames,
+                    report.valid_jpeg_frames,
+                    report.audio_frames_received
+                );
+                println!(
+                    "Effective FPS     : {:.1} fps ({:.2}s)",
+                    report.effective_fps, report.elapsed_secs
+                );
+                println!("Avg Frame Size    : {:.1} KB", report.avg_frame_kb);
+                println!("UDP Throughput    : {:.2} Mbps", report.throughput_mbps);
+                println!(
+                    "Capture-to-Client : {:.2} ms avg",
+                    report.avg_frame_latency_ms
+                );
+                println!(
+                    "FEC / Drops       : {} recovered, {} dropped",
+                    report.fec_recoveries, report.dropped_incomplete_frames
+                );
+            }
         }
     }
     Ok(())

@@ -8,12 +8,12 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 authors = ["Alwyyyy"]
 license = "MIT"
-repository = "https://github.com/Alwyyyy/voyager-gc"
-description = "Voyager GC — Personal Game Cloud Engine built in Rust for zero-desktop PC-to-Mobile gaming."
+repository = "https://github.com/Alwyyyy/VoyagerGC"
+description = "Voyager GC: Personal Game Cloud Engine in Rust for zero-desktop PC-to-Mobile gaming."
 
 [workspace.dependencies]
 anyhow = "1.0"
@@ -22,6 +22,7 @@ bincode = "1.3"
 chacha20poly1305 = "0.10"
 clap = { version = "4.5", features = ["derive"] }
 ed25519-dalek = { version = "2.1", features = ["rand_core"] }
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
 qrcode = "0.14"
 rand = "0.8"
 serde = { version = "1.0", features = ["derive"] }

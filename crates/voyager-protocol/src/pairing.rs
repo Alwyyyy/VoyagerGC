@@ -28,6 +28,8 @@ pub struct PairingTicket {
     pub session_key_b64: String,
     pub lan_hint: String,
     pub udp_port: u16,
+    #[serde(default)]
+    pub wan_endpoint: Option<String>,
     pub relay_url: Option<String>,
 }
 
@@ -50,9 +52,15 @@ impl PairingTicket {
             session_key_b64: URL_SAFE_NO_PAD.encode(session_key),
             lan_hint: lan_hint.into(),
             udp_port,
+            wan_endpoint: None,
             relay_url,
         };
         (ticket, session_key)
+    }
+
+    pub fn with_wan_endpoint(mut self, wan_endpoint: Option<String>) -> Self {
+        self.wan_endpoint = wan_endpoint;
+        self
     }
 
     pub fn session_key_bytes(&self) -> Result<[u8; 32], PairingError> {

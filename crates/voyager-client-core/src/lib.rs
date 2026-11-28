@@ -1,22 +1,40 @@
 pub mod decoder;
 
 use anyhow::{anyhow, Result};
+use decoder::{FramePacer, FramePacingPolicy};
 use std::ffi::{CStr, CString};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::os::raw::c_char;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use voyager_protocol::abr::{AbrDecision, NetworkTelemetry};
 use voyager_protocol::device::{DeviceProfile, NegotiatedStreamTarget};
 use voyager_protocol::library::{GameEntry, LaunchMode};
+use voyager_protocol::media::FrameReassembler;
 use voyager_protocol::packet::{Packet, SessionState};
 use voyager_protocol::pairing::PairingTicket;
 use voyager_transport::crypto::PeerRole;
 use voyager_transport::lan_beacon::discover_lan_host;
 use voyager_transport::session::EncryptedUdpEndpoint;
+use voyager_transport::wan::ConnectionPath;
+
+#[derive(Debug, Clone)]
+pub struct StreamBenchmarkReport {
+    pub frames_received: u32,
+    pub valid_jpeg_frames: u32,
+    pub audio_frames_received: u32,
+    pub elapsed_secs: f32,
+    pub effective_fps: f32,
+    pub avg_frame_kb: f32,
+    pub throughput_mbps: f32,
+    pub avg_frame_latency_ms: f32,
+    pub fec_recoveries: u64,
+    pub dropped_incomplete_frames: u64,
+}
 
 pub struct VoyagerClient {
     endpoint: EncryptedUdpEndpoint,
     host_addr: SocketAddr,
+    pub connection_path: ConnectionPath,
     pub host_name: String,
     pub negotiated: NegotiatedStreamTarget,
     pub encoder_backend: String,
@@ -31,49 +49,73 @@ impl VoyagerClient {
         requested_max_height: u32,
         requested_fps: u32,
     ) -> Result<Self> {
-        let host_addr = match discover_lan_host(
+        let lan_candidate: Option<SocketAddr> = match discover_lan_host(
             &ticket.host_public_key_b64,
-            Duration::from_millis(750),
+            Duration::from_millis(400),
         )
         .await
         {
-            Some(lan_addr) => lan_addr,
-            None => format!("{}:{}", ticket.lan_hint, ticket.udp_port).parse()?,
+            Some(lan_addr) => Some(lan_addr),
+            None => format!("{}:{}", ticket.lan_hint, ticket.udp_port)
+                .parse()
+                .ok(),
         };
+        let wan_candidate: Option<SocketAddr> = ticket
+            .wan_endpoint
+            .as_deref()
+            .and_then(|s| s.parse::<SocketAddr>().ok());
 
         let shared_key = ticket.session_key_bytes()?;
         let bind_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0);
         let endpoint = EncryptedUdpEndpoint::bind(bind_addr, shared_key, PeerRole::Client).await?;
 
-        endpoint
-            .send_packet(
-                &Packet::HandshakeHello {
-                    client_name,
-                    device,
-                    requested_max_height,
-                    requested_fps,
-                },
-                host_addr,
-            )
-            .await?;
+        let hello = Packet::HandshakeHello {
+            client_name,
+            device,
+            requested_max_height,
+            requested_fps,
+        };
 
-        let (ack, peer) =
-            tokio::time::timeout(Duration::from_secs(5), endpoint.recv_packet()).await??;
-        match ack {
-            Packet::HandshakeAck {
-                host_name,
-                negotiated,
-                encoder_backend,
-            } => Ok(Self {
-                endpoint,
-                host_addr: peer,
-                host_name,
-                negotiated,
-                encoder_backend,
-                state: SessionState::Library,
-            }),
-            other => Err(anyhow!("unexpected handshake response: {other:?}")),
+        // Race LAN Direct and WAN P2P hole-punching simultaneously; first authenticated ack wins.
+        if let Some(lan_addr) = lan_candidate {
+            let _ = endpoint.send_packet(&hello, lan_addr).await;
         }
+        if let Some(wan_addr) = wan_candidate {
+            let _ = endpoint.send_nat_punch(wan_addr, 0x5647_4332).await;
+            let _ = endpoint.send_packet(&hello, wan_addr).await;
+        }
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+            let (pkt, peer) = tokio::time::timeout(remaining, endpoint.recv_packet()).await??;
+            match pkt {
+                Packet::HandshakeAck {
+                    host_name,
+                    negotiated,
+                    encoder_backend,
+                } => {
+                    let connection_path =
+                        if Some(peer) == wan_candidate && Some(peer) != lan_candidate {
+                            ConnectionPath::WanP2p
+                        } else {
+                            ConnectionPath::LanDirect
+                        };
+                    return Ok(Self {
+                        endpoint,
+                        host_addr: peer,
+                        connection_path,
+                        host_name,
+                        negotiated,
+                        encoder_backend,
+                        state: SessionState::Library,
+                    });
+                }
+                Packet::NatPunch { .. } => continue,
+                other => return Err(anyhow!("unexpected handshake response: {other:?}")),
+            }
+        }
+
+        Err(anyhow!("timed out waiting for HandshakeAck from host"))
     }
 
     pub async fn fetch_library(&self) -> Result<Vec<GameEntry>> {
@@ -89,10 +131,7 @@ impl VoyagerClient {
     }
 
     pub async fn measure_rtt_ms(&self) -> Result<f32> {
-        let now_us = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_micros() as u64)
-            .unwrap_or(0);
+        let now_us = now_micros();
         self.endpoint
             .send_packet(
                 &Packet::Ping {
@@ -103,10 +142,7 @@ impl VoyagerClient {
             .await?;
         let (resp, _) =
             tokio::time::timeout(Duration::from_secs(3), self.endpoint.recv_packet()).await??;
-        let done_us = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_micros() as u64)
-            .unwrap_or(now_us);
+        let done_us = now_micros();
         match resp {
             Packet::Pong { client_time_us, .. } => {
                 Ok((done_us.saturating_sub(client_time_us) as f32) / 1000.0)
@@ -127,6 +163,105 @@ impl VoyagerClient {
         }
     }
 
+    /// Streams live encrypted desktop frames from the host and verifies FEC reassembly and throughput.
+    pub async fn run_live_stream_benchmark(
+        &self,
+        width: u16,
+        height: u16,
+        fps: u8,
+        max_frames: u32,
+    ) -> Result<StreamBenchmarkReport> {
+        self.endpoint
+            .send_packet(
+                &Packet::StartStream {
+                    width,
+                    height,
+                    fps,
+                    max_frames,
+                },
+                self.host_addr,
+            )
+            .await?;
+
+        let mut reassembler = FrameReassembler::new();
+        let mut pacer = FramePacer::new(FramePacingPolicy::PreferLowestLatency);
+        let started = Instant::now();
+        let mut frames_received = 0u32;
+        let mut valid_jpeg_frames = 0u32;
+        let mut audio_frames_received = 0u32;
+        let mut total_bytes = 0usize;
+        let mut total_latency_ms = 0.0f64;
+
+        let deadline = started + Duration::from_secs(15);
+        while frames_received < max_frames {
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                break;
+            };
+            let recv = tokio::time::timeout(
+                remaining.min(Duration::from_secs(3)),
+                self.endpoint.recv_packet(),
+            )
+            .await;
+            let Ok(Ok((packet, _))) = recv else {
+                break;
+            };
+            match packet {
+                Packet::AudioFrame(_) => {
+                    audio_frames_received += 1;
+                }
+                Packet::VideoShard(shard) => {
+                    if let Some(frame) = reassembler.push_shard(shard) {
+                        if pacer.should_render(frame.frame_id, 0) {
+                            frames_received += 1;
+                            total_bytes += frame.data.len();
+                            if frame.data.len() >= 4
+                                && frame.data[0..2] == [0xFF, 0xD8]
+                                && frame.data[frame.data.len() - 2..] == [0xFF, 0xD9]
+                            {
+                                valid_jpeg_frames += 1;
+                            }
+                            let lat_us = now_micros().saturating_sub(frame.capture_time_us);
+                            total_latency_ms += (lat_us as f64) / 1000.0;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let _ = self
+            .endpoint
+            .send_packet(&Packet::StopStream, self.host_addr)
+            .await;
+
+        let elapsed_secs = started.elapsed().as_secs_f32().max(0.001);
+        let effective_fps = (frames_received as f32) / elapsed_secs;
+        let avg_frame_kb = if frames_received > 0 {
+            (total_bytes as f32 / frames_received as f32) / 1024.0
+        } else {
+            0.0
+        };
+        let throughput_mbps = ((total_bytes as f32 * 8.0) / elapsed_secs) / 1_000_000.0;
+        let avg_frame_latency_ms = if frames_received > 0 {
+            (total_latency_ms / f64::from(frames_received)) as f32
+        } else {
+            0.0
+        };
+
+        Ok(StreamBenchmarkReport {
+            frames_received,
+            valid_jpeg_frames,
+            audio_frames_received,
+            elapsed_secs,
+            effective_fps,
+            avg_frame_kb,
+            throughput_mbps,
+            avg_frame_latency_ms,
+            fec_recoveries: reassembler.total_fec_recoveries(),
+            dropped_incomplete_frames: reassembler.dropped_incomplete_frames(),
+        })
+    }
+
     pub async fn request_launch(&mut self, game_id: uuid::Uuid, mode: LaunchMode) -> Result<()> {
         self.endpoint
             .send_packet(&Packet::LaunchGame { game_id, mode }, self.host_addr)
@@ -141,6 +276,13 @@ impl VoyagerClient {
         self.state = SessionState::Stopped;
         Ok(())
     }
+}
+
+fn now_micros() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_micros() as u64)
+        .unwrap_or(0)
 }
 
 /// C-ABI export callable from Android JNI to compute safe hardware decode parameters without Error -5.
