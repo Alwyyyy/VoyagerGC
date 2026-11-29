@@ -203,7 +203,13 @@ fn run_windows_tray_loop(
             windows::Win32::System::Com::COINIT_APARTMENTTHREADED,
         );
         let hinstance = GetModuleHandleW(std::ptr::null());
-        let hicon = LoadIconW(std::ptr::null_mut(), IDI_APPLICATION);
+        #[allow(clippy::manual_dangling_ptr)]
+        let embedded_icon = LoadIconW(hinstance, 1usize as *const u16);
+        let hicon = if !embedded_icon.is_null() {
+            embedded_icon
+        } else {
+            LoadIconW(std::ptr::null_mut(), IDI_APPLICATION)
+        };
         let class_name = wide("VoyagerGcTrayWindowClass");
         let wc = WNDCLASSW {
             style: 0,

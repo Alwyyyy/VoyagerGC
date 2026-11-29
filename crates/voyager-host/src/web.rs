@@ -14,6 +14,7 @@ use uuid::Uuid;
 use voyager_protocol::library::{GameEntry, GameProfile, GameSource, LaunchMode};
 
 const INDEX_HTML: &str = include_str!("web_ui.html");
+const FAVICON_PNG: &[u8] = include_bytes!("../../../assets/icon.png");
 const MAX_REQUEST_BYTES: usize = 65_536;
 
 #[derive(Serialize)]
@@ -282,6 +283,9 @@ async fn route_request(req: HttpRequest, state: Arc<HostRuntimeState>) -> HttpRe
     match (method, path) {
         ("GET", "/") | ("GET", "/index.html") => {
             HttpResponse::ok_bytes("text/html; charset=utf-8", INDEX_HTML.as_bytes().to_vec())
+        }
+        ("GET", "/favicon.png") | ("GET", "/favicon.ico") => {
+            HttpResponse::ok_bytes("image/png", FAVICON_PNG.to_vec())
         }
         ("GET", "/api/status") => handle_get_status(&state).await,
         ("GET", "/api/qr.svg") => handle_get_qr(&state).await,

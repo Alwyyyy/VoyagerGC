@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/banner.png" alt="Voyager GC Banner" width="100%" />
+</p>
+
 # Voyager GC
 
 [![CI](https://github.com/Alwyyyy/VoyagerGC/actions/workflows/ci.yml/badge.svg)](https://github.com/Alwyyyy/VoyagerGC/actions/workflows/ci.yml)
