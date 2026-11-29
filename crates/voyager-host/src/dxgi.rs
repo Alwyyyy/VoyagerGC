@@ -168,6 +168,9 @@ pub fn bgra_to_scaled_nv12(
 ) {
     let dw = dst_w & !1;
     let dh = dst_h & !1;
+    if dw == 0 || dh == 0 || src_w == 0 || src_h == 0 || bgra.len() < src_w * src_h * 4 {
+        return;
+    }
     let y_plane_len = dw * dh;
     let uv_plane_len = y_plane_len / 2;
     out_nv12.resize(y_plane_len + uv_plane_len, 128);

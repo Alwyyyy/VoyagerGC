@@ -228,7 +228,8 @@ private fun VoyagerCloudApp(
     var view by remember { mutableStateOf(ConsoleView.MAIN) }
     var activeTab by remember { mutableStateOf(MainTab.HOME) }
     var selectedMode by remember { mutableStateOf(MobileLaunchMode.PRIVATE_MONITOR_OFF) }
-    var requestedFpsCap by remember { mutableIntStateOf(panelHzInt) }
+    var requestedFpsCap by remember { mutableIntStateOf(panelHzInt.coerceIn(30, 120)) }
+    var requestedResHeight by remember { mutableIntStateOf(720) }
     var vsyncPacerEnabled by remember { mutableStateOf(false) }
     var showTouchGamepad by remember { mutableStateOf(!hasPhysicalGamepad) }
     var showStatsHud by remember { mutableStateOf(true) }
@@ -276,10 +277,19 @@ private fun VoyagerCloudApp(
     }
 
     fun startStreamNow(handle: Long) {
-        val streamFps = negotiatedFps.coerceIn(30, requestedFpsCap.coerceIn(30, 120))
+        val streamFps = requestedFpsCap.coerceIn(30, 120)
+        val (streamW, streamH) = if (requestedResHeight <= 0) {
+            negotiatedW to negotiatedH
+        } else {
+            val h = (requestedResHeight and 1.inv()).coerceIn(360, 1080)
+            val aspectW = ((h.toLong() * negotiatedW.coerceAtLeast(1)) / negotiatedH.coerceAtLeast(1))
+                .toInt()
+                .coerceIn(480, 1920) and 1.inv()
+            aspectW to h
+        }
         videoDecoder.setTargetFrameRate(streamFps, displayRefreshHz)
         videoDecoder.setVsyncPacingEnabled(vsyncPacerEnabled)
-        VoyagerBridge.nativeStartStream(handle, negotiatedW, negotiatedH, streamFps, true)
+        VoyagerBridge.nativeStartStream(handle, streamW, streamH, streamFps, true)
     }
 
     fun launchSelectedGame(game: LibraryGameCard) {
@@ -834,8 +844,9 @@ private fun VoyagerCloudApp(
                                         Text("Display & Frame Pacer", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                                         Text("Phone Panel: ${panelHzInt}Hz", color = muted, fontSize = 12.sp)
 
+                                        Text("Target FPS (Share Screen)", color = muted, fontSize = 12.sp)
                                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            listOf(panelHzInt, 60, 30).distinct().forEach { cap ->
+                                            listOf(30, 45, 60, 90, 120).forEach { cap ->
                                                 val active = requestedFpsCap == cap
                                                 Box(
                                                     modifier = Modifier
@@ -845,10 +856,33 @@ private fun VoyagerCloudApp(
                                                         )
                                                         .border(1.dp, if (active) accent else border, RoundedCornerShape(8.dp))
                                                         .clickable { requestedFpsCap = cap }
-                                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                                        .padding(horizontal = 11.dp, vertical = 8.dp),
                                                 ) {
                                                     Text(
-                                                        text = if (cap == panelHzInt) "Auto ${cap}Hz" else "${cap} FPS",
+                                                        text = "$cap",
+                                                        color = if (active) accent else Color.White,
+                                                        fontSize = 12.sp,
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        Text("Resolution (Share Screen)", color = muted, fontSize = 12.sp)
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            listOf(0 to "Auto", 540 to "540p", 720 to "720p", 900 to "900p", 1080 to "1080p").forEach { (resH, label) ->
+                                                val active = requestedResHeight == resH
+                                                Box(
+                                                    modifier = Modifier
+                                                        .background(
+                                                            if (active) accent.copy(alpha = 0.2f) else surfaceElevated,
+                                                            RoundedCornerShape(8.dp),
+                                                        )
+                                                        .border(1.dp, if (active) accent else border, RoundedCornerShape(8.dp))
+                                                        .clickable { requestedResHeight = resH }
+                                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                                ) {
+                                                    Text(
+                                                        text = label,
                                                         color = if (active) accent else Color.White,
                                                         fontSize = 12.sp,
                                                     )
@@ -1170,7 +1204,7 @@ private fun VoyagerCloudApp(
                         val pacerLabel = if (vsyncPacerEnabled) "VSync ${negotiatedFps}Hz" else "Raw"
                         val notePart = if (statusBannerNote.isNotBlank()) " | $statusBannerNote" else ""
                         Text(
-                            text = "${activeGame?.title ?: "Desktop"} | $connectionPath | ${liveFps}/${negotiatedFps}fps ($pacerLabel) | ${liveRttMs}ms | ${liveBitrateKbps} kbps | FEC $liveFecPct%$notePart",
+                            text = "${activeGame?.title ?: "Desktop"} | $connectionPath | ${liveFps}/${requestedFpsCap}fps ($pacerLabel) | ${liveRttMs}ms | ${liveBitrateKbps} kbps | FEC $liveFecPct%$notePart",
                             color = Color.White,
                             fontSize = 11.sp,
                             modifier = Modifier
@@ -1179,70 +1213,81 @@ private fun VoyagerCloudApp(
                                 .background(Color(0xCC0D1014), RoundedCornerShape(6.dp))
                                 .padding(horizontal = 10.dp, vertical = 6.dp),
                         )
-                    }
 
-                    Row(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Box(
+                        Row(
                             modifier = Modifier
-                                .background(Color(0xCC0D1014), RoundedCornerShape(6.dp))
-                                .border(1.dp, if (showStatsHud) accent else border, RoundedCornerShape(6.dp))
-                                .clickable { showStatsHud = !showStatsHud }
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                                .align(Alignment.TopEnd)
+                                .padding(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Text(
-                                text = if (showStatsHud) "Stat: ON" else "Stat: OFF",
-                                color = if (showStatsHud) accent else Color.White,
-                                fontSize = 11.sp,
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .background(Color(0xCC0D1014), RoundedCornerShape(6.dp))
-                                .border(1.dp, if (vsyncPacerEnabled) accent else border, RoundedCornerShape(6.dp))
-                                .clickable {
-                                    vsyncPacerEnabled = !vsyncPacerEnabled
-                                    videoDecoder.setVsyncPacingEnabled(vsyncPacerEnabled)
-                                }
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                        ) {
-                            Text(
-                                text = if (vsyncPacerEnabled) "VSync" else "Raw",
-                                color = if (vsyncPacerEnabled) accent else Color.White,
-                                fontSize = 11.sp,
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .background(Color(0xCC0D1014), RoundedCornerShape(6.dp))
-                                .border(1.dp, if (showTouchGamepad) accent else border, RoundedCornerShape(6.dp))
-                                .clickable { showTouchGamepad = !showTouchGamepad }
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                        ) {
-                            Text(
-                                text = if (showTouchGamepad) "Touch: ON" else "Touch: OFF",
-                                color = if (showTouchGamepad) accent else Color.White,
-                                fontSize = 11.sp,
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .background(Color(0xCC991B1B), RoundedCornerShape(6.dp))
-                                .border(1.dp, Color(0xFFEF4444), RoundedCornerShape(6.dp))
-                                .clickable {
-                                    if (nativeLoaded && sessionHandle != 0L) {
-                                        VoyagerBridge.nativeStopStream(sessionHandle)
+                            Box(
+                                modifier = Modifier
+                                    .background(Color(0xCC0D1014), RoundedCornerShape(6.dp))
+                                    .border(1.dp, accent, RoundedCornerShape(6.dp))
+                                    .clickable { showStatsHud = false }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                            ) {
+                                Text(
+                                    text = "Hide HUD",
+                                    color = accent,
+                                    fontSize = 11.sp,
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .background(Color(0xCC0D1014), RoundedCornerShape(6.dp))
+                                    .border(1.dp, if (vsyncPacerEnabled) accent else border, RoundedCornerShape(6.dp))
+                                    .clickable {
+                                        vsyncPacerEnabled = !vsyncPacerEnabled
+                                        videoDecoder.setVsyncPacingEnabled(vsyncPacerEnabled)
                                     }
-                                    videoDecoder.stopCodec()
-                                    view = ConsoleView.MAIN
-                                }
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                            ) {
+                                Text(
+                                    text = if (vsyncPacerEnabled) "VSync" else "Raw",
+                                    color = if (vsyncPacerEnabled) accent else Color.White,
+                                    fontSize = 11.sp,
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .background(Color(0xCC0D1014), RoundedCornerShape(6.dp))
+                                    .border(1.dp, if (showTouchGamepad) accent else border, RoundedCornerShape(6.dp))
+                                    .clickable { showTouchGamepad = !showTouchGamepad }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                            ) {
+                                Text(
+                                    text = if (showTouchGamepad) "Touch: ON" else "Touch: OFF",
+                                    color = if (showTouchGamepad) accent else Color.White,
+                                    fontSize = 11.sp,
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .background(Color(0xCC991B1B), RoundedCornerShape(6.dp))
+                                    .border(1.dp, Color(0xFFEF4444), RoundedCornerShape(6.dp))
+                                    .clickable {
+                                        if (nativeLoaded && sessionHandle != 0L) {
+                                            VoyagerBridge.nativeStopStream(sessionHandle)
+                                        }
+                                        videoDecoder.stopCodec()
+                                        view = ConsoleView.MAIN
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                            ) {
+                                Text(text = "Exit", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(8.dp)
+                                .background(Color(0x330D1014), RoundedCornerShape(6.dp))
+                                .clickable { showStatsHud = true }
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
                         ) {
-                            Text(text = "Exit", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Text(text = "•••", color = Color(0x66FFFFFF), fontSize = 11.sp)
                         }
                     }
                 }

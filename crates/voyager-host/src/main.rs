@@ -64,6 +64,12 @@ async fn main() -> Result<()> {
         )
         .init();
 
+    std::panic::set_hook(Box::new(|info| {
+        let log_path = config::config_dir().join("crash.log");
+        let _ = std::fs::create_dir_all(config::config_dir());
+        let _ = std::fs::write(&log_path, format!("Voyager GC Host panic: {info}\n"));
+    }));
+
     let args = HostArgs::parse();
     run_host(
         args.port,
@@ -304,8 +310,13 @@ async fn run_host(
             loop {
                 let (packet, target) = tokio::select! {
                     recv = ep_loop.recv_packet() => {
-                        let (pkt, peer) = recv?;
-                        (pkt, ReplyTarget::Udp(peer))
+                        match recv {
+                            Ok((pkt, peer)) => (pkt, ReplyTarget::Udp(peer)),
+                            Err(err) => {
+                                warn!("UDP recv error (continuing): {}", err);
+                                continue;
+                            }
+                        }
                     }
                     Some(ev) = relay_event_rx.recv() => {
                         match ev {
@@ -388,7 +399,7 @@ async fn run_host(
                             )
                             .await;
                         let host_name = state_loop.cfg.lock().await.host_name.clone();
-                        target
+                        if let Err(err) = target
                             .send_packet(
                                 &ep_loop,
                                 &Packet::HandshakeAck {
@@ -397,13 +408,19 @@ async fn run_host(
                                     encoder_backend: encoder.as_label().into(),
                                 },
                             )
-                            .await?;
+                            .await
+                        {
+                            warn!("Failed to send HandshakeAck: {}", err);
+                        }
                     }
                     Packet::LibraryRequest => {
                         let list = state_loop.games.lock().await.clone();
-                        target
+                        if let Err(err) = target
                             .send_packet(&ep_loop, &Packet::LibraryResponse { games: list })
-                            .await?;
+                            .await
+                        {
+                            warn!("Failed to send LibraryResponse: {}", err);
+                        }
                     }
                     Packet::AddManualGame {
                         title,
@@ -434,9 +451,12 @@ async fn run_host(
                         state_loop
                             .push_event("INFO", format!("Added manual game '{title}' from mobile client"))
                             .await;
-                        target
+                        if let Err(err) = target
                             .send_packet(&ep_loop, &Packet::LibraryResponse { games: list.clone() })
-                            .await?;
+                            .await
+                        {
+                            warn!("Failed to send LibraryResponse after AddManualGame: {}", err);
+                        }
                     }
                     Packet::LaunchGame { game_id, mode } => {
                         let game_opt = state_loop
@@ -577,13 +597,16 @@ async fn run_host(
                             sess.fec_percentage = decision.fec_percentage;
                             sess.rtt_ms = rtt;
                         }
-                        target
+                        if let Err(err) = target
                             .send_packet(&ep_loop, &Packet::AbrUpdate(decision))
-                            .await?;
+                            .await
+                        {
+                            warn!("Failed to send AbrUpdate: {}", err);
+                        }
                     }
                     Packet::Ping { client_time_us } => {
                         let host_time_us = now_micros();
-                        target
+                        if let Err(err) = target
                             .send_packet(
                                 &ep_loop,
                                 &Packet::Pong {
@@ -591,7 +614,10 @@ async fn run_host(
                                     host_time_us,
                                 },
                             )
-                            .await?;
+                            .await
+                        {
+                            warn!("Failed to send Pong: {}", err);
+                        }
                     }
                     _ => {}
                 }
@@ -814,18 +840,24 @@ fn run_live_capture_stream_thread(
             }
             let (ew, eh) = enc.dimensions();
             let got_nv12 = if let Some(dx) = dxgi_cap.as_mut() {
-                if let Ok(Some((sw, sh, bgra))) = dx.capture_bgra(1) {
-                    dxgi::bgra_to_scaled_nv12(
-                        bgra,
-                        sw as usize,
-                        sh as usize,
-                        ew as usize,
-                        eh as usize,
-                        &mut nv12_buf,
-                    );
-                    true
-                } else {
-                    false
+                match dx.capture_bgra(1) {
+                    Ok(Some((sw, sh, bgra))) => {
+                        dxgi::bgra_to_scaled_nv12(
+                            bgra,
+                            sw as usize,
+                            sh as usize,
+                            ew as usize,
+                            eh as usize,
+                            &mut nv12_buf,
+                        );
+                        true
+                    }
+                    Ok(None) => false,
+                    Err(err) => {
+                        warn!("DXGI capture error ({}), recreating capturer", err);
+                        dxgi_cap = dxgi::DxgiDesktopCapturer::new().ok();
+                        false
+                    }
                 }
             } else {
                 let gdi_bgra =
