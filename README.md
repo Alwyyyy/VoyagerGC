@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/banner.png" alt="Voyager GC Banner" width="100%" />
+  <img src="assets/banner.jpg" alt="Voyager GC Banner" width="100%" />
 </p>
 
 # Voyager GC
