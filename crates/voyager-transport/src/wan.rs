@@ -2,7 +2,8 @@ use rand::rngs::OsRng;
 use rand::RngCore;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::{Duration, Instant};
-use tokio::net::{lookup_host, UdpSocket};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{lookup_host, TcpStream, UdpSocket};
 use tracing::debug;
 
 const STUN_BINDING_REQUEST: u16 = 0x0001;
@@ -185,6 +186,164 @@ pub async fn discover_public_endpoint(
         }
     }
 
+    None
+}
+
+/// Sends a single fire-and-forget STUN Binding Request to keep the router's UDP NAT pinhole alive.
+pub async fn send_stun_keepalive(socket: &UdpSocket) {
+    let mut tx_id = [0u8; 12];
+    OsRng.fill_bytes(&mut tx_id);
+    let req = build_stun_binding_request(tx_id);
+    for server in DEFAULT_STUN_SERVERS.iter().take(2) {
+        if let Ok(Ok(mut addrs)) =
+            tokio::time::timeout(Duration::from_millis(800), lookup_host(*server)).await
+        {
+            if let Some(target) = addrs.find(|a| a.is_ipv4()) {
+                let _ = socket.send_to(&req, target).await;
+                return;
+            }
+        }
+    }
+}
+
+/// Attempts automatic UPnP IGD UDP port forwarding on the local home router so mobile data
+/// clients can reach the host directly without manual router configuration.
+pub async fn try_upnp_map_udp_port(local_ip: &str, udp_port: u16) -> Option<String> {
+    let sock = UdpSocket::bind("0.0.0.0:0").await.ok()?;
+    let msearch = concat!(
+        "M-SEARCH * HTTP/1.1\r\n",
+        "HOST: 239.255.255.250:1900\r\n",
+        "MAN: \"ssdp:discover\"\r\n",
+        "MX: 1\r\n",
+        "ST: urn:schemas-upnp-org:device:InternetGatewayDevice:1\r\n\r\n"
+    );
+    let target: SocketAddr = "239.255.255.250:1900".parse().ok()?;
+    sock.send_to(msearch.as_bytes(), target).await.ok()?;
+
+    let mut buf = [0u8; 2048];
+    let deadline = Instant::now() + Duration::from_millis(1200);
+    let mut locations = Vec::new();
+    while let Some(rem) = deadline.checked_duration_since(Instant::now()) {
+        match tokio::time::timeout(rem, sock.recv_from(&mut buf)).await {
+            Ok(Ok((n, _))) => {
+                let text = String::from_utf8_lossy(&buf[..n]);
+                for line in text.lines() {
+                    if line.len() > 9 && line[..9].eq_ignore_ascii_case("location:") {
+                        let url = line[9..].trim().to_string();
+                        if !locations.contains(&url) {
+                            locations.push(url);
+                        }
+                    }
+                }
+            }
+            _ => break,
+        }
+    }
+
+    for loc in locations {
+        if let Some(mapped) = map_via_igd_location(&loc, local_ip, udp_port).await {
+            return Some(mapped);
+        }
+    }
+    None
+}
+
+async fn map_via_igd_location(location_url: &str, local_ip: &str, udp_port: u16) -> Option<String> {
+    let stripped = location_url.strip_prefix("http://")?;
+    let (host_port, desc_path) = match stripped.split_once('/') {
+        Some((hp, p)) => (hp, format!("/{p}")),
+        None => (stripped, "/".to_string()),
+    };
+
+    let xml = http_exchange(
+        host_port,
+        &format!("GET {desc_path} HTTP/1.1\r\nHost: {host_port}\r\nConnection: close\r\n\r\n"),
+    )
+    .await?;
+
+    let (service_type, control_url) = extract_wan_control_url(&xml)?;
+    let full_control = if control_url.starts_with("http://") {
+        control_url
+            .strip_prefix("http://")
+            .and_then(|s| s.split_once('/'))
+            .map(|(_, p)| format!("/{p}"))
+            .unwrap_or_else(|| "/".to_string())
+    } else if control_url.starts_with('/') {
+        control_url
+    } else {
+        format!("/{control_url}")
+    };
+
+    let soap = format!(
+        "<?xml version=\"1.0\"?>\
+         <s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" \
+         s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">\
+         <s:Body><u:AddPortMapping xmlns:u=\"{service_type}\">\
+         <NewRemoteHost></NewRemoteHost>\
+         <NewExternalPort>{udp_port}</NewExternalPort>\
+         <NewProtocol>UDP</NewProtocol>\
+         <NewInternalPort>{udp_port}</NewInternalPort>\
+         <NewInternalClient>{local_ip}</NewInternalClient>\
+         <NewEnabled>1</NewEnabled>\
+         <NewPortMappingDescription>VoyagerGC</NewPortMappingDescription>\
+         <NewLeaseDuration>3600</NewLeaseDuration>\
+         </u:AddPortMapping></s:Body></s:Envelope>"
+    );
+
+    let req = format!(
+        "POST {full_control} HTTP/1.1\r\n\
+         Host: {host_port}\r\n\
+         Content-Type: text/xml; charset=\"utf-8\"\r\n\
+         SOAPAction: \"{service_type}#AddPortMapping\"\r\n\
+         Content-Length: {}\r\n\
+         Connection: close\r\n\r\n{soap}",
+        soap.len()
+    );
+
+    let resp = http_exchange(host_port, &req).await?;
+    if resp.starts_with("HTTP/1.1 200") || resp.starts_with("HTTP/1.0 200") {
+        debug!(
+            "UPnP IGD mapped UDP {} -> {}:{} via {}",
+            udp_port, local_ip, udp_port, host_port
+        );
+        return Some(host_port.to_string());
+    }
+    None
+}
+
+async fn http_exchange(host_port: &str, request: &str) -> Option<String> {
+    let mut stream =
+        tokio::time::timeout(Duration::from_millis(1200), TcpStream::connect(host_port))
+            .await
+            .ok()?
+            .ok()?;
+    stream.write_all(request.as_bytes()).await.ok()?;
+    let mut resp = Vec::with_capacity(8192);
+    let _ = tokio::time::timeout(Duration::from_millis(1200), stream.read_to_end(&mut resp)).await;
+    Some(String::from_utf8_lossy(&resp).into_owned())
+}
+
+fn extract_wan_control_url(xml: &str) -> Option<(String, String)> {
+    let candidates = [
+        "urn:schemas-upnp-org:service:WANIPConnection:1",
+        "urn:schemas-upnp-org:service:WANIPConnection:2",
+        "urn:schemas-upnp-org:service:WANPPPConnection:1",
+    ];
+    for svc in candidates {
+        if let Some(pos) = xml.find(svc) {
+            let tail = &xml[pos..];
+            let end_service = tail.find("</service>").unwrap_or(tail.len());
+            let block = &tail[..end_service];
+            if let (Some(c_start), Some(c_end)) =
+                (block.find("<controlURL>"), block.find("</controlURL>"))
+            {
+                let url = block[c_start + 12..c_end].trim().to_string();
+                if !url.is_empty() {
+                    return Some((svc.to_string(), url));
+                }
+            }
+        }
+    }
     None
 }
 

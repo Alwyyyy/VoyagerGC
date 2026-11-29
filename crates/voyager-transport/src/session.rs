@@ -1,5 +1,5 @@
 use crate::crypto::{CryptoError, PeerRole, SessionCipher};
-use crate::wan::{discover_public_endpoint, WanDiscoveryResult};
+use crate::wan::{discover_public_endpoint, send_stun_keepalive, WanDiscoveryResult};
 use std::net::SocketAddr;
 use std::time::Duration;
 use thiserror::Error;
@@ -44,6 +44,11 @@ impl EncryptedUdpEndpoint {
     /// Queries public STUN servers on this exact UDP socket to learn its external NAT-mapped address.
     pub async fn discover_wan_endpoint(&self, timeout: Duration) -> Option<WanDiscoveryResult> {
         discover_public_endpoint(&self.socket, timeout).await
+    }
+
+    /// Sends a lightweight STUN keepalive packet on this UDP socket to keep NAT pinholes open.
+    pub async fn send_wan_keepalive(&self) {
+        send_stun_keepalive(&self.socket).await;
     }
 
     /// Sends an authenticated UDP hole-punch packet to open stateful NAT pinholes before handshaking.

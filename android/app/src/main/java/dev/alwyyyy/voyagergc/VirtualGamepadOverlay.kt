@@ -208,12 +208,12 @@ private fun TouchPillButton(
     Box(
         modifier = Modifier
             .background(
-                if (pressed) Color(0x99F59E0B) else Color(0x660D1014),
+                if (pressed) Color(0x993B82F6) else Color(0x660A0E17),
                 RoundedCornerShape(10.dp),
             )
             .border(
                 1.dp,
-                if (pressed) Color(0xFFF59E0B) else Color(0x88CBD5E1),
+                if (pressed) Color(0xFF3B82F6) else Color(0x88CBD5E1),
                 RoundedCornerShape(10.dp),
             )
             .pointerInput(Unit) {
@@ -292,13 +292,13 @@ private fun VirtualAnalogStick(
             modifier = Modifier
                 .offset { IntOffset(knobOffset.x.roundToInt(), knobOffset.y.roundToInt()) }
                 .size(44.dp)
-                .background(Color(0x99F59E0B), CircleShape)
+                .background(Color(0x993B82F6), CircleShape)
                 .border(1.5.dp, Color.White, CircleShape),
             contentAlignment = Alignment.Center,
         ) {
             Text(
                 text = label,
-                color = Color(0xFF0D1014),
+                color = Color.White,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Bold,
             )

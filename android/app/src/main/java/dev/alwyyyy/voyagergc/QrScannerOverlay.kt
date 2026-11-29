@@ -50,8 +50,8 @@ fun QrScannerOverlay(
 ) {
     val context = LocalContext.current
     val activity = context as? ComponentActivity
-    val accent = Color(0xFFF59E0B)
-    val bg = Color(0xFF0D1014)
+    val accent = Color(0xFF3B82F6)
+    val bg = Color(0xFF0A0E17)
 
     var hasPermission by remember {
         mutableStateOf(

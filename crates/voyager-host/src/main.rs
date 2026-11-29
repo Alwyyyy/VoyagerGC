@@ -107,6 +107,12 @@ async fn run_host(
     let encoder = capture::detect_hardware_encoder();
     let drivers = capture::detect_installed_drivers();
 
+    let upnp_gateway = if enable_wan {
+        voyager_transport::wan::try_upnp_map_udp_port(&lan_ip, port).await
+    } else {
+        None
+    };
+
     let bind_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), port);
     let endpoint =
         Arc::new(EncryptedUdpEndpoint::bind(bind_addr, shared_key, PeerRole::Host).await?);
@@ -116,10 +122,24 @@ async fn run_host(
             .discover_wan_endpoint(Duration::from_millis(1500))
             .await
         {
-            let mapped = wan.mapped_addr.to_string();
+            // If UPnP mapped our exact external UDP port, advertise that predictable port;
+            // otherwise advertise the STUN-mapped external IP:port.
+            let mapped = if upnp_gateway.is_some() {
+                format!("{}:{}", wan.mapped_addr.ip(), port)
+            } else {
+                wan.mapped_addr.to_string()
+            };
             cfg.pairing_ticket.wan_endpoint = Some(mapped.clone());
             let _ = config::save_config(&cfg);
-            format!("{mapped} (via {}, {:.1} ms)", wan.stun_server, wan.rtt_ms)
+            let upnp_tag = if let Some(ref gw) = upnp_gateway {
+                format!(", UPnP OK via {gw}")
+            } else {
+                ", STUN keepalive active".into()
+            };
+            format!(
+                "{mapped} (via {}, {:.1} ms{upnp_tag})",
+                wan.stun_server, wan.rtt_ms
+            )
         } else {
             cfg.pairing_ticket.wan_endpoint = None;
             "unavailable (LAN only)".into()
@@ -128,6 +148,24 @@ async fn run_host(
         cfg.pairing_ticket.wan_endpoint = None;
         "disabled (LAN only)".into()
     };
+
+    // Keep router NAT pinhole & UPnP lease alive continuously so mobile data can connect anytime.
+    if enable_wan {
+        let ep_keepalive = Arc::clone(&endpoint);
+        let lan_ip_bg = lan_ip.clone();
+        tokio::spawn(async move {
+            let mut stun_tick = tokio::time::interval(Duration::from_secs(20));
+            let mut upnp_counter = 0u32;
+            loop {
+                stun_tick.tick().await;
+                ep_keepalive.send_wan_keepalive().await;
+                upnp_counter = upnp_counter.wrapping_add(1);
+                if upnp_counter.is_multiple_of(30) {
+                    let _ = voyager_transport::wan::try_upnp_map_udp_port(&lan_ip_bg, port).await;
+                }
+            }
+        });
+    }
 
     let beacon_payload = LanBeaconPayload {
         host_name: cfg.host_name.clone(),

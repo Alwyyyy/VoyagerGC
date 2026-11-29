@@ -233,14 +233,14 @@ private fun VoyagerCloudApp(
 
     val games = remember { mutableStateListOf<LibraryGameCard>() }
 
-    // Xbox Cloud-inspired dark console palette with Voyager Amber accent
-    val bg = Color(0xFF0E1116)
-    val surface = Color(0xFF171C24)
-    val surfaceElevated = Color(0xFF1E2530)
-    val border = Color(0xFF28313E)
-    val accent = Color(0xFFF59E0B)
-    val accentInk = Color(0xFF0E1116)
-    val greenOk = Color(0xFF22C55E)
+    // Clean Dark + Blue + White console palette
+    val bg = Color(0xFF0A0E17)
+    val surface = Color(0xFF121826)
+    val surfaceElevated = Color(0xFF1B2436)
+    val border = Color(0xFF26334D)
+    val accent = Color(0xFF3B82F6)
+    val accentInk = Color(0xFFFFFFFF)
+    val greenOk = Color(0xFF60A5FA)
     val muted = Color(0xFF94A3B8)
 
     LaunchedEffect(view) {
@@ -570,7 +570,7 @@ private fun VoyagerCloudApp(
                                                         .clip(RoundedCornerShape(16.dp))
                                                         .background(
                                                             Brush.linearGradient(
-                                                                listOf(Color(0xFF2B1D0E), Color(0xFF151C28), Color(0xFF0E141E)),
+                                                                listOf(Color(0xFF1E3A8A), Color(0xFF141E33), Color(0xFF0A0E17)),
                                                             ),
                                                         )
                                                         .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
@@ -1016,7 +1016,7 @@ private fun VoyagerCloudApp(
                                 .clip(RoundedCornerShape(16.dp))
                                 .background(
                                     Brush.linearGradient(
-                                        listOf(Color(0xFF2D1E0D), Color(0xFF161D29), Color(0xFF0E121A)),
+                                        listOf(Color(0xFF1E3A8A), Color(0xFF141E33), Color(0xFF0A0E17)),
                                     ),
                                 )
                                 .border(1.dp, border, RoundedCornerShape(16.dp))
