@@ -173,6 +173,7 @@ pub fn bgra_to_scaled_nv12(
     out_nv12.resize(y_plane_len + uv_plane_len, 128);
 
     let (y_plane, uv_plane) = out_nv12.split_at_mut(y_plane_len);
+    let sx_table: Vec<usize> = (0..dw).map(|dx| ((dx * src_w) / dw) * 4).collect();
 
     for dy in 0..dh {
         let sy = (dy * src_h) / dh;
@@ -181,9 +182,8 @@ pub fn bgra_to_scaled_nv12(
         let write_uv = (dy & 1) == 0;
         let uv_row = (dy / 2) * dw;
 
-        for dx in 0..dw {
-            let sx = (dx * src_w) / dw;
-            let p = src_row + sx * 4;
+        for (dx, &sx_off) in sx_table.iter().enumerate() {
+            let p = src_row + sx_off;
             let b = i32::from(bgra[p]);
             let g = i32::from(bgra[p + 1]);
             let r = i32::from(bgra[p + 2]);

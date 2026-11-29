@@ -37,7 +37,7 @@ class VideoSurfaceDecoder {
     private var displayRefreshHz: Float = 60f
 
     @Volatile
-    private var vsyncPacingEnabled: Boolean = true
+    private var vsyncPacingEnabled: Boolean = false
 
     private var pendingOutputIndex: Int = -1
     private var choreographerActive: Boolean = false
@@ -156,13 +156,21 @@ class VideoSurfaceDecoder {
                     drainLatestOutputLocked(active)
                 } else {
                     val info = MediaCodec.BufferInfo()
+                    var latestIdx = -1
                     while (true) {
                         val outIdx = active.dequeueOutputBuffer(info, 0)
                         if (outIdx >= 0) {
-                            active.releaseOutputBuffer(outIdx, true)
+                            if (latestIdx >= 0) {
+                                active.releaseOutputBuffer(latestIdx, false)
+                                droppedStaleFrames += 1L
+                            }
+                            latestIdx = outIdx
                         } else {
                             break
                         }
+                    }
+                    if (latestIdx >= 0) {
+                        active.releaseOutputBuffer(latestIdx, true)
                     }
                 }
             } catch (_: Throwable) {

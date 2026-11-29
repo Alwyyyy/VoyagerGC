@@ -75,7 +75,7 @@ fun VirtualGamepadOverlay(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             TouchPillButton("LT", onPressChanged = { setLeftTrigger(it) })
-            TouchPillButton("LB", onPressChanged = { setButton(1 shl 4, it) })
+            TouchPillButton("LB", onPressChanged = { setButton(0x0100, it) })
         }
 
         // Right shoulder triggers (RB / RT)
@@ -85,7 +85,7 @@ fun VirtualGamepadOverlay(
                 .padding(top = 46.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            TouchPillButton("RB", onPressChanged = { setButton(1 shl 5, it) })
+            TouchPillButton("RB", onPressChanged = { setButton(0x0200, it) })
             TouchPillButton("RT", onPressChanged = { setRightTrigger(it) })
         }
 
@@ -108,12 +108,12 @@ fun VirtualGamepadOverlay(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                TouchCircleButton("U", 38.dp) { setButton(1 shl 10, it) }
+                TouchCircleButton("U", 38.dp) { setButton(0x0001, it) }
                 Row(horizontalArrangement = Arrangement.spacedBy(26.dp)) {
-                    TouchCircleButton("L", 38.dp) { setButton(1 shl 12, it) }
-                    TouchCircleButton("R", 38.dp) { setButton(1 shl 13, it) }
+                    TouchCircleButton("L", 38.dp) { setButton(0x0004, it) }
+                    TouchCircleButton("R", 38.dp) { setButton(0x0008, it) }
                 }
-                TouchCircleButton("D", 38.dp) { setButton(1 shl 11, it) }
+                TouchCircleButton("D", 38.dp) { setButton(0x0002, it) }
             }
         }
 
@@ -122,8 +122,8 @@ fun VirtualGamepadOverlay(
             modifier = Modifier.align(Alignment.BottomCenter),
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            TouchPillButton("VIEW", onPressChanged = { setButton(1 shl 6, it) })
-            TouchPillButton("MENU", onPressChanged = { setButton(1 shl 7, it) })
+            TouchPillButton("VIEW", onPressChanged = { setButton(0x0020, it) })
+            TouchPillButton("MENU", onPressChanged = { setButton(0x0010, it) })
         }
 
         // Bottom-right: Right Stick + ABXY Diamond
@@ -145,12 +145,12 @@ fun VirtualGamepadOverlay(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                TouchCircleButton("Y", 46.dp, accent = Color(0xFFF59E0B)) { setButton(1 shl 3, it) }
+                TouchCircleButton("Y", 46.dp, accent = Color(0xFFF59E0B)) { setButton(0x8000, it) }
                 Row(horizontalArrangement = Arrangement.spacedBy(34.dp)) {
-                    TouchCircleButton("X", 46.dp, accent = Color(0xFF38BDF8)) { setButton(1 shl 2, it) }
-                    TouchCircleButton("B", 46.dp, accent = Color(0xFFEF4444)) { setButton(1 shl 1, it) }
+                    TouchCircleButton("X", 46.dp, accent = Color(0xFF38BDF8)) { setButton(0x4000, it) }
+                    TouchCircleButton("B", 46.dp, accent = Color(0xFFEF4444)) { setButton(0x2000, it) }
                 }
-                TouchCircleButton("A", 46.dp, accent = Color(0xFF22C55E)) { setButton(1 shl 0, it) }
+                TouchCircleButton("A", 46.dp, accent = Color(0xFF22C55E)) { setButton(0x1000, it) }
             }
         }
     }

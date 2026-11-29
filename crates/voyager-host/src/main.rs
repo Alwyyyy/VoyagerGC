@@ -814,7 +814,7 @@ fn run_live_capture_stream_thread(
             }
             let (ew, eh) = enc.dimensions();
             let got_nv12 = if let Some(dx) = dxgi_cap.as_mut() {
-                if let Ok(Some((sw, sh, bgra))) = dx.capture_bgra(12) {
+                if let Ok(Some((sw, sh, bgra))) = dx.capture_bgra(1) {
                     dxgi::bgra_to_scaled_nv12(
                         bgra,
                         sw as usize,
@@ -825,17 +825,7 @@ fn run_live_capture_stream_thread(
                     );
                     true
                 } else {
-                    let gdi_bgra =
-                        capture::capture_bgra_pixels(input_idx as u32 + 1, ew as u16, eh as u16);
-                    dxgi::bgra_to_scaled_nv12(
-                        &gdi_bgra,
-                        ew as usize,
-                        eh as usize,
-                        ew as usize,
-                        eh as usize,
-                        &mut nv12_buf,
-                    );
-                    true
+                    false
                 }
             } else {
                 let gdi_bgra =

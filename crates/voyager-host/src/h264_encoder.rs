@@ -429,11 +429,15 @@ unsafe fn configure_low_latency_codec_api(
 ) {
     use windows::core::VARIANT;
     use windows::Win32::Media::MediaFoundation::{
-        CODECAPI_AVEncCommonMeanBitRate, CODECAPI_AVEncMPVGOPSize, CODECAPI_AVLowLatencyMode,
+        CODECAPI_AVEncCommonMeanBitRate, CODECAPI_AVEncMPVDefaultBPictureCount,
+        CODECAPI_AVEncMPVGOPSize, CODECAPI_AVLowLatencyMode,
     };
 
     let low_lat = VARIANT::from(true);
     let _ = api.SetValue(&CODECAPI_AVLowLatencyMode, &low_lat);
+
+    let zero_b = VARIANT::from(0u32);
+    let _ = api.SetValue(&CODECAPI_AVEncMPVDefaultBPictureCount, &zero_b);
 
     let mean_br = VARIANT::from(bitrate_bps.max(1_000_000));
     let _ = api.SetValue(&CODECAPI_AVEncCommonMeanBitRate, &mean_br);

@@ -26,8 +26,9 @@ class GamepadHandler(
     private val deadzone = 0.08f
 
     fun handleKeyEvent(event: KeyEvent): Boolean {
-        if (!isGamepadSource(event.source)) return false
-        val bit = keyCodeToBit(event.keyCode) ?: return false
+        if (!isGamepadSource(event)) return false
+        val bit = keyCodeToXusbBit(event.keyCode) ?: return false
+        if (event.repeatCount > 0) return true
         val pressed = event.action == KeyEvent.ACTION_DOWN
         state.buttonsMask = if (pressed) {
             state.buttonsMask or bit
@@ -39,13 +40,40 @@ class GamepadHandler(
     }
 
     fun handleMotionEvent(event: MotionEvent): Boolean {
-        if (!isGamepadSource(event.source)) return false
+        if (!isGamepadSource(event)) return false
         state.leftStickX = axisToI16(event.getAxisValue(MotionEvent.AXIS_X))
         state.leftStickY = axisToI16(-event.getAxisValue(MotionEvent.AXIS_Y))
-        state.rightStickX = axisToI16(event.getAxisValue(MotionEvent.AXIS_Z))
-        state.rightStickY = axisToI16(-event.getAxisValue(MotionEvent.AXIS_RZ))
-        state.leftTrigger = (event.getAxisValue(MotionEvent.AXIS_LTRIGGER).coerceIn(0f, 1f) * 255).toInt()
-        state.rightTrigger = (event.getAxisValue(MotionEvent.AXIS_RTRIGGER).coerceIn(0f, 1f) * 255).toInt()
+
+        val rxRaw = event.getAxisValue(MotionEvent.AXIS_Z).let {
+            if (abs(it) > 0.01f) it else event.getAxisValue(MotionEvent.AXIS_RX)
+        }
+        val ryRaw = event.getAxisValue(MotionEvent.AXIS_RZ).let {
+            if (abs(it) > 0.01f) it else event.getAxisValue(MotionEvent.AXIS_RY)
+        }
+        state.rightStickX = axisToI16(rxRaw)
+        state.rightStickY = axisToI16(-ryRaw)
+
+        val ltRaw = maxOf(
+            event.getAxisValue(MotionEvent.AXIS_LTRIGGER),
+            event.getAxisValue(MotionEvent.AXIS_BRAKE),
+        )
+        val rtRaw = maxOf(
+            event.getAxisValue(MotionEvent.AXIS_RTRIGGER),
+            event.getAxisValue(MotionEvent.AXIS_GAS),
+        )
+        state.leftTrigger = (ltRaw.coerceIn(0f, 1f) * 255).toInt()
+        state.rightTrigger = (rtRaw.coerceIn(0f, 1f) * 255).toInt()
+
+        // Physical controllers on Android typically report D-Pad via AXIS_HAT_X / AXIS_HAT_Y.
+        val hatX = event.getAxisValue(MotionEvent.AXIS_HAT_X)
+        val hatY = event.getAxisValue(MotionEvent.AXIS_HAT_Y)
+        var mask = state.buttonsMask and (0x0001 or 0x0002 or 0x0004 or 0x0008).inv()
+        if (hatY < -0.5f) mask = mask or 0x0001
+        if (hatY > 0.5f) mask = mask or 0x0002
+        if (hatX < -0.5f) mask = mask or 0x0004
+        if (hatX > 0.5f) mask = mask or 0x0008
+        state.buttonsMask = mask
+
         onInputChanged(state.copy())
         return true
     }
@@ -55,25 +83,29 @@ class GamepadHandler(
         return (v * Short.MAX_VALUE).toInt().toShort()
     }
 
-    private fun isGamepadSource(source: Int): Boolean =
-        (source and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
-            (source and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK
+    private fun isGamepadSource(event: android.view.InputEvent): Boolean {
+        val src = event.source or (event.device?.sources ?: 0)
+        return (src and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
+            (src and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK ||
+            (src and InputDevice.SOURCE_DPAD) == InputDevice.SOURCE_DPAD
+    }
 
-    private fun keyCodeToBit(keyCode: Int): Int? = when (keyCode) {
-        KeyEvent.KEYCODE_BUTTON_A -> 1 shl 0
-        KeyEvent.KEYCODE_BUTTON_B -> 1 shl 1
-        KeyEvent.KEYCODE_BUTTON_X -> 1 shl 2
-        KeyEvent.KEYCODE_BUTTON_Y -> 1 shl 3
-        KeyEvent.KEYCODE_BUTTON_L1 -> 1 shl 4
-        KeyEvent.KEYCODE_BUTTON_R1 -> 1 shl 5
-        KeyEvent.KEYCODE_BUTTON_SELECT -> 1 shl 6
-        KeyEvent.KEYCODE_BUTTON_START -> 1 shl 7
-        KeyEvent.KEYCODE_BUTTON_THUMBL -> 1 shl 8
-        KeyEvent.KEYCODE_BUTTON_THUMBR -> 1 shl 9
-        KeyEvent.KEYCODE_DPAD_UP -> 1 shl 10
-        KeyEvent.KEYCODE_DPAD_DOWN -> 1 shl 11
-        KeyEvent.KEYCODE_DPAD_LEFT -> 1 shl 12
-        KeyEvent.KEYCODE_DPAD_RIGHT -> 1 shl 13
+    // Xbox 360 XUSB_REPORT wButtons bitmask expected by ViGEmBus.
+    private fun keyCodeToXusbBit(keyCode: Int): Int? = when (keyCode) {
+        KeyEvent.KEYCODE_DPAD_UP -> 0x0001
+        KeyEvent.KEYCODE_DPAD_DOWN -> 0x0002
+        KeyEvent.KEYCODE_DPAD_LEFT -> 0x0004
+        KeyEvent.KEYCODE_DPAD_RIGHT -> 0x0008
+        KeyEvent.KEYCODE_BUTTON_START -> 0x0010
+        KeyEvent.KEYCODE_BUTTON_SELECT -> 0x0020
+        KeyEvent.KEYCODE_BUTTON_THUMBL -> 0x0040
+        KeyEvent.KEYCODE_BUTTON_THUMBR -> 0x0080
+        KeyEvent.KEYCODE_BUTTON_L1 -> 0x0100
+        KeyEvent.KEYCODE_BUTTON_R1 -> 0x0200
+        KeyEvent.KEYCODE_BUTTON_A -> 0x1000
+        KeyEvent.KEYCODE_BUTTON_B -> 0x2000
+        KeyEvent.KEYCODE_BUTTON_X -> 0x4000
+        KeyEvent.KEYCODE_BUTTON_Y -> 0x8000
         else -> null
     }
 }

@@ -35,6 +35,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.roundToInt
@@ -76,13 +79,37 @@ class MainActivity : ComponentActivity() {
         return raw.coerceIn(30f, 240f)
     }
 
+    private fun applyImmersiveCutoutMode() {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            }
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
+        WindowInsetsControllerCompat(window, window.decorView).apply {
+            systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            hide(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            applyImmersiveCutoutMode()
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            window.attributes.layoutInDisplayCutoutMode =
-                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-        }
+        applyImmersiveCutoutMode()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         val prefs = getSharedPreferences("voyager_prefs", Context.MODE_PRIVATE)
@@ -202,8 +229,9 @@ private fun VoyagerCloudApp(
     var activeTab by remember { mutableStateOf(MainTab.HOME) }
     var selectedMode by remember { mutableStateOf(MobileLaunchMode.PRIVATE_MONITOR_OFF) }
     var requestedFpsCap by remember { mutableIntStateOf(panelHzInt) }
-    var vsyncPacerEnabled by remember { mutableStateOf(true) }
+    var vsyncPacerEnabled by remember { mutableStateOf(false) }
     var showTouchGamepad by remember { mutableStateOf(!hasPhysicalGamepad) }
+    var showStatsHud by remember { mutableStateOf(true) }
 
     var activeGame by remember { mutableStateOf<LibraryGameCard?>(null) }
     var searchQuery by remember { mutableStateOf("") }
@@ -1138,18 +1166,20 @@ private fun VoyagerCloudApp(
                         )
                     }
 
-                    val pacerLabel = if (vsyncPacerEnabled) "VSync ${negotiatedFps}Hz" else "Raw"
-                    val notePart = if (statusBannerNote.isNotBlank()) " | $statusBannerNote" else ""
-                    Text(
-                        text = "${activeGame?.title ?: "Desktop"} | $connectionPath | ${liveFps}/${negotiatedFps}fps ($pacerLabel) | ${liveRttMs}ms | ${liveBitrateKbps} kbps | FEC $liveFecPct%$notePart",
-                        color = Color.White,
-                        fontSize = 11.sp,
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .padding(10.dp)
-                            .background(Color(0xCC0D1014), RoundedCornerShape(6.dp))
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                    )
+                    if (showStatsHud) {
+                        val pacerLabel = if (vsyncPacerEnabled) "VSync ${negotiatedFps}Hz" else "Raw"
+                        val notePart = if (statusBannerNote.isNotBlank()) " | $statusBannerNote" else ""
+                        Text(
+                            text = "${activeGame?.title ?: "Desktop"} | $connectionPath | ${liveFps}/${negotiatedFps}fps ($pacerLabel) | ${liveRttMs}ms | ${liveBitrateKbps} kbps | FEC $liveFecPct%$notePart",
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .padding(10.dp)
+                                .background(Color(0xCC0D1014), RoundedCornerShape(6.dp))
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
+                    }
 
                     Row(
                         modifier = Modifier
@@ -1157,6 +1187,19 @@ private fun VoyagerCloudApp(
                             .padding(10.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
+                        Box(
+                            modifier = Modifier
+                                .background(Color(0xCC0D1014), RoundedCornerShape(6.dp))
+                                .border(1.dp, if (showStatsHud) accent else border, RoundedCornerShape(6.dp))
+                                .clickable { showStatsHud = !showStatsHud }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                        ) {
+                            Text(
+                                text = if (showStatsHud) "Stat: ON" else "Stat: OFF",
+                                color = if (showStatsHud) accent else Color.White,
+                                fontSize = 11.sp,
+                            )
+                        }
                         Box(
                             modifier = Modifier
                                 .background(Color(0xCC0D1014), RoundedCornerShape(6.dp))
