@@ -695,6 +695,11 @@
                 <option value="Desktop">Desktop Mirror</option>
               </select>
             </div>
+            <div style="grid-column:1 / -1;">
+              <label class="field-label" for="setRelayUrl">Cloud Relay URL (Hugging Face Spaces / WSS, Optional)</label>
+              <input id="setRelayUrl" class="input" type="text" placeholder="https://username-voyager-relay.hf.space" maxlength="256">
+              <div style="font-size:12px;color:var(--muted);margin-top:6px;">Leave blank for direct LAN/WAN UDP only. Set your Hugging Face Space URL to enable fallback over mobile data / CGNAT, then re-scan the QR code on Android.</div>
+            </div>
           </div>
           <div class="btn-row" style="margin-top:20px;">
             <button type="submit" class="btn btn-primary">Save Configuration</button>
@@ -850,6 +855,7 @@
             $("setFps").value = String(d.stream_settings.default_fps);
             $("setBitrate").value = String(d.stream_settings.max_bitrate_kbps);
             $("setMode").value = d.stream_settings.default_mode;
+            $("setRelayUrl").value = d.relay_url || "";
             $("launchModeSel").value = d.stream_settings.default_mode;
             state.settingsLoaded = true;
           }
@@ -1029,7 +1035,8 @@
               host_name: $("setHostName").value.trim(),
               default_fps: Number($("setFps").value),
               max_bitrate_kbps: Number($("setBitrate").value),
-              default_mode: $("setMode").value
+              default_mode: $("setMode").value,
+              relay_url: $("setRelayUrl").value.trim() || null
             })
           });
           $("qrImg").src = "/api/qr.svg?t=" + Date.now();

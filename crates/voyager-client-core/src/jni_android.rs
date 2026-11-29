@@ -16,8 +16,9 @@ use voyager_protocol::library::LaunchMode;
 use voyager_protocol::media::{FrameReassembler, VideoCodecFormat};
 use voyager_protocol::packet::{GamepadState, Packet};
 use voyager_protocol::pairing::PairingTicket;
-use voyager_transport::crypto::PeerRole;
+use voyager_transport::crypto::{PeerRole, SessionCipher};
 use voyager_transport::lan_beacon::discover_lan_host;
+use voyager_transport::relay::ClientRelayConn;
 use voyager_transport::session::EncryptedUdpEndpoint;
 use voyager_transport::wan::ConnectionPath;
 
@@ -181,11 +182,25 @@ pub extern "system" fn Java_dev_alwyyyy_voyagergc_VoyagerBridge_nativeStartSessi
                 }
             }
 
-            let mut host_addr = None;
+            async fn send_active_packet(
+                endpoint: &EncryptedUdpEndpoint,
+                udp_peer: Option<std::net::SocketAddr>,
+                relay_conn: Option<&ClientRelayConn>,
+                pkt: &Packet,
+            ) {
+                if let Some(peer) = udp_peer {
+                    let _ = endpoint.send_packet(pkt, peer).await;
+                } else if let Some(relay) = relay_conn {
+                    let _ = relay.send_packet(pkt).await;
+                }
+            }
 
-            // Persistent auto-connect loop: keeps racing LAN beacon + LAN hint + WAN STUN
-            // until the PC answers, so switching between Wi-Fi and mobile data never needs re-pairing.
-            while run_bg.load(Ordering::SeqCst) && host_addr.is_none() {
+            let mut host_addr = None;
+            let mut relay_conn: Option<ClientRelayConn> = None;
+
+            // Persistent auto-connect loop: races LAN beacon + LAN hint + WAN STUN first,
+            // then falls back to Cloud Relay (WSS) when configured in the PairingTicket.
+            while run_bg.load(Ordering::SeqCst) && host_addr.is_none() && relay_conn.is_none() {
                 let fresh_lan = discover_lan_host(
                     &ticket.host_public_key_b64,
                     Duration::from_millis(350),
@@ -195,7 +210,7 @@ pub extern "system" fn Java_dev_alwyyyy_voyagergc_VoyagerBridge_nativeStartSessi
 
                 send_race_hello(&endpoint, &hello, fresh_lan, wan_addr).await;
 
-                let attempt_deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+                let attempt_deadline = tokio::time::Instant::now() + Duration::from_millis(2500);
                 while run_bg.load(Ordering::SeqCst) {
                     let Some(rem) = attempt_deadline.checked_duration_since(tokio::time::Instant::now()) else {
                         break;
@@ -236,13 +251,72 @@ pub extern "system" fn Java_dev_alwyyyy_voyagergc_VoyagerBridge_nativeStartSessi
                 }
 
                 if host_addr.is_none() && run_bg.load(Ordering::SeqCst) {
-                    notify_string(&jvm, &cb_ref, "onStatusNote", "Searching for PC (LAN + WAN)...");
+                    if let Some(ref relay_url) = ticket.relay_url {
+                        notify_string(&jvm, &cb_ref, "onStatusNote", "Connecting via Cloud Relay...");
+                        let relay_cipher = Arc::new(SessionCipher::new(shared_key, PeerRole::Client));
+                        if let Ok(mut conn) = ClientRelayConn::connect(
+                            relay_url,
+                            &ticket.host_public_key_b64,
+                            None,
+                            relay_cipher,
+                        )
+                        .await
+                        {
+                            if conn.send_packet(&hello).await.is_ok() {
+                                let relay_deadline =
+                                    tokio::time::Instant::now() + Duration::from_secs(5);
+                                while run_bg.load(Ordering::SeqCst) {
+                                    let Some(rem) =
+                                        relay_deadline.checked_duration_since(tokio::time::Instant::now())
+                                    else {
+                                        break;
+                                    };
+                                    tokio::select! {
+                                        cmd = rx.recv() => {
+                                            if matches!(cmd, Some(ClientCommand::Stop) | None) {
+                                                return;
+                                            }
+                                        }
+                                        pkt_opt = tokio::time::timeout(rem, conn.rx.recv()) => {
+                                            if let Ok(Some(Packet::HandshakeAck {
+                                                host_name,
+                                                negotiated,
+                                                encoder_backend,
+                                            })) = pkt_opt
+                                            {
+                                                notify_connected(
+                                                    &jvm,
+                                                    &cb_ref,
+                                                    &host_name,
+                                                    &encoder_backend,
+                                                    "Cloud Relay",
+                                                    negotiated.width as i32,
+                                                    negotiated.height as i32,
+                                                    negotiated.fps as i32,
+                                                );
+                                                let _ = conn.send_packet(&Packet::LibraryRequest).await;
+                                                relay_conn = Some(conn);
+                                                break;
+                                            } else {
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if host_addr.is_none() && relay_conn.is_none() && run_bg.load(Ordering::SeqCst) {
+                    notify_string(&jvm, &cb_ref, "onStatusNote", "Searching for PC (LAN + WAN + Relay)...");
                 }
             }
 
-            let Some(mut peer) = host_addr else {
+            if host_addr.is_none() && relay_conn.is_none() {
                 return;
-            };
+            }
+            let mut udp_peer = host_addr;
 
             let mut reassembler = FrameReassembler::new();
             let mut pacer = FramePacer::new(FramePacingPolicy::PreferLowestLatency);
@@ -256,13 +330,13 @@ pub extern "system" fn Java_dev_alwyyyy_voyagergc_VoyagerBridge_nativeStartSessi
             let mut active_stream: Option<(u16, u16, u8, VideoCodecFormat)> = None;
 
             while run_bg.load(Ordering::SeqCst) {
-                tokio::select! {
+                let incoming: Option<(Packet, Option<std::net::SocketAddr>)> = tokio::select! {
                     _ = telemetry_tick.tick() => {
                         let idle = last_rx.elapsed();
                         if idle >= Duration::from_secs(4) {
                             if !reconnecting {
                                 reconnecting = true;
-                                notify_string(&jvm, &cb_ref, "onStatusNote", "Reconnecting (LAN + WAN race)...");
+                                notify_string(&jvm, &cb_ref, "onStatusNote", "Reconnecting (LAN + WAN + Relay)...");
                             }
                             let refreshed_lan = discover_lan_host(
                                 &ticket.host_public_key_b64,
@@ -271,144 +345,167 @@ pub extern "system" fn Java_dev_alwyyyy_voyagergc_VoyagerBridge_nativeStartSessi
                             .await
                             .or(lan_addr);
                             send_race_hello(&endpoint, &hello, refreshed_lan, wan_addr).await;
+                            if let Some(ref conn) = relay_conn {
+                                let _ = conn.send_packet(&hello).await;
+                            }
                         } else {
-                            let _ = endpoint.send_packet(&Packet::Ping {
+                            send_active_packet(&endpoint, udp_peer, relay_conn.as_ref(), &Packet::Ping {
                                 client_time_us: now_micros(),
-                            }, peer).await;
-                            let _ = endpoint.send_packet(&Packet::TelemetryFeedback(NetworkTelemetry {
+                            }).await;
+                            send_active_packet(&endpoint, udp_peer, relay_conn.as_ref(), &Packet::TelemetryFeedback(NetworkTelemetry {
                                 rtt_ms: measured_rtt_ms,
                                 jitter_ms: rtt_jitter_ms,
                                 packet_loss_pct: 0.0,
                                 decode_ms: 6.0,
                                 client_queue_frames: 0,
-                            }), peer).await;
+                            })).await;
                         }
                         notify_fps(&jvm, &cb_ref, fps_counter);
                         notify_rtt(&jvm, &cb_ref, measured_rtt_ms.round() as i32);
                         fps_counter = 0;
+                        None
                     }
                     cmd = rx.recv() => {
                         match cmd {
                             Some(ClientCommand::LaunchGame { game_id, mode }) => {
-                                let _ = endpoint.send_packet(&Packet::LaunchGame { game_id, mode }, peer).await;
+                                send_active_packet(&endpoint, udp_peer, relay_conn.as_ref(), &Packet::LaunchGame { game_id, mode }).await;
                             }
                             Some(ClientCommand::AddManualGame { title, exe_path }) => {
-                                let _ = endpoint.send_packet(&Packet::AddManualGame {
+                                send_active_packet(&endpoint, udp_peer, relay_conn.as_ref(), &Packet::AddManualGame {
                                     title,
                                     executable_path: exe_path,
                                     cover_path: None,
-                                }, peer).await;
+                                }).await;
                             }
                             Some(ClientCommand::StartStream { width, height, fps, codec }) => {
                                 active_stream = Some((width, height, fps, codec));
                                 pacer = FramePacer::new(FramePacingPolicy::PreferLowestLatency);
-                                let _ = endpoint.send_packet(&Packet::StartStream {
+                                send_active_packet(&endpoint, udp_peer, relay_conn.as_ref(), &Packet::StartStream {
                                     width,
                                     height,
                                     fps,
                                     max_frames: 0,
                                     codec,
-                                }, peer).await;
+                                }).await;
                             }
                             Some(ClientCommand::StopStream) => {
                                 active_stream = None;
-                                let _ = endpoint.send_packet(&Packet::StopStream, peer).await;
+                                send_active_packet(&endpoint, udp_peer, relay_conn.as_ref(), &Packet::StopStream).await;
                             }
                             Some(ClientCommand::Gamepad(state)) => {
                                 pad_seq = pad_seq.wrapping_add(1);
-                                let _ = endpoint.send_packet(&Packet::GamepadInput { seq: pad_seq, state }, peer).await;
+                                send_active_packet(&endpoint, udp_peer, relay_conn.as_ref(), &Packet::GamepadInput { seq: pad_seq, state }).await;
                             }
                             Some(ClientCommand::Stop) | None => {
-                                let _ = endpoint.send_packet(&Packet::StopSession, peer).await;
+                                send_active_packet(&endpoint, udp_peer, relay_conn.as_ref(), &Packet::StopSession).await;
                                 break;
                             }
                         }
+                        None
                     }
                     recv = endpoint.recv_packet() => {
                         if let Ok((packet, from)) = recv {
-                            last_rx = tokio::time::Instant::now();
-                            match packet {
-                                Packet::HandshakeAck { host_name, negotiated, encoder_backend } => {
-                                    peer = from;
-                                    let is_wan = Some(from) == wan_addr && Some(from) != lan_addr;
-                                    let path_str = if is_wan { "WAN P2P" } else { "LAN Direct" };
-                                    notify_connected(
-                                        &jvm,
-                                        &cb_ref,
-                                        &host_name,
-                                        &encoder_backend,
-                                        path_str,
-                                        negotiated.width as i32,
-                                        negotiated.height as i32,
-                                        negotiated.fps as i32,
-                                    );
-                                    if reconnecting {
-                                        reconnecting = false;
-                                        notify_string(&jvm, &cb_ref, "onStatusNote", "Reconnected");
-                                        if let Some((w, h, fps, codec)) = active_stream {
-                                            pacer = FramePacer::new(FramePacingPolicy::PreferLowestLatency);
-                                            let _ = endpoint.send_packet(&Packet::StartStream {
-                                                width: w,
-                                                height: h,
-                                                fps,
-                                                max_frames: 0,
-                                                codec,
-                                            }, peer).await;
-                                        }
-                                    }
+                            Some((packet, Some(from)))
+                        } else {
+                            None
+                        }
+                    }
+                    relay_pkt = async {
+                        match relay_conn.as_mut() {
+                            Some(c) => c.rx.recv().await,
+                            None => std::future::pending().await,
+                        }
+                    } => {
+                        relay_pkt.map(|p| (p, None))
+                    }
+                };
+
+                if let Some((packet, from_udp)) = incoming {
+                    last_rx = tokio::time::Instant::now();
+                    match packet {
+                        Packet::HandshakeAck { host_name, negotiated, encoder_backend } => {
+                            let path_str = if let Some(from) = from_udp {
+                                udp_peer = Some(from);
+                                let is_wan = Some(from) == wan_addr && Some(from) != lan_addr;
+                                if is_wan { "WAN P2P" } else { "LAN Direct" }
+                            } else {
+                                "Cloud Relay"
+                            };
+                            notify_connected(
+                                &jvm,
+                                &cb_ref,
+                                &host_name,
+                                &encoder_backend,
+                                path_str,
+                                negotiated.width as i32,
+                                negotiated.height as i32,
+                                negotiated.fps as i32,
+                            );
+                            if reconnecting {
+                                reconnecting = false;
+                                notify_string(&jvm, &cb_ref, "onStatusNote", "Reconnected");
+                                if let Some((w, h, fps, codec)) = active_stream {
+                                    pacer = FramePacer::new(FramePacingPolicy::PreferLowestLatency);
+                                    send_active_packet(&endpoint, udp_peer, relay_conn.as_ref(), &Packet::StartStream {
+                                        width: w,
+                                        height: h,
+                                        fps,
+                                        max_frames: 0,
+                                        codec,
+                                    }).await;
                                 }
-                                Packet::Pong { client_time_us, .. } => {
-                                    let now = now_micros();
-                                    if now >= client_time_us {
-                                        let sample_ms = ((now - client_time_us) as f32 / 1000.0).clamp(0.2, 500.0);
-                                        let diff = (sample_ms - measured_rtt_ms).abs();
-                                        rtt_jitter_ms = rtt_jitter_ms * 0.75 + diff * 0.25;
-                                        measured_rtt_ms = measured_rtt_ms * 0.7 + sample_ms * 0.3;
-                                    }
-                                }
-                                Packet::LibraryResponse { games } => {
-                                    if let Ok(json) = serde_json::to_string(&games) {
-                                        notify_string(&jvm, &cb_ref, "onLibraryJson", &json);
-                                    }
-                                }
-                                Packet::SessionStateUpdate(state) => {
-                                    if let Ok(json) = serde_json::to_string(&state) {
-                                        notify_string(&jvm, &cb_ref, "onSessionStateJson", &json);
-                                    }
-                                }
-                                Packet::VideoShard(shard) => {
-                                    if let Some(frame) = reassembler.push_shard(shard) {
-                                        if frame.is_keyframe || pacer.should_render(frame.frame_id, 0) {
-                                            fps_counter += 1;
-                                            let codec_id = match frame.codec {
-                                                VideoCodecFormat::H264AnnexB => 1,
-                                                VideoCodecFormat::HevcAnnexB => 2,
-                                                VideoCodecFormat::JpegBaseline => 0,
-                                            };
-                                            notify_video_frame(
-                                                &jvm,
-                                                &cb_ref,
-                                                &frame.data,
-                                                i32::from(frame.width),
-                                                i32::from(frame.height),
-                                                codec_id,
-                                                frame.is_keyframe,
-                                            );
-                                        }
-                                    }
-                                }
-                                Packet::AudioFrame(audio) => {
-                                    let pcm = decode_stereo_ima_adpcm(&audio.payload);
-                                    if !pcm.is_empty() {
-                                        notify_audio_pcm(&jvm, &cb_ref, &pcm, audio.sample_rate_hz as i32);
-                                    }
-                                }
-                                Packet::AbrUpdate(dec) => {
-                                    notify_abr(&jvm, &cb_ref, dec.target_bitrate_kbps as i32, i32::from(dec.fec_percentage));
-                                }
-                                _ => {}
                             }
                         }
+                        Packet::Pong { client_time_us, .. } => {
+                            let now = now_micros();
+                            if now >= client_time_us {
+                                let sample_ms = ((now - client_time_us) as f32 / 1000.0).clamp(0.2, 500.0);
+                                let diff = (sample_ms - measured_rtt_ms).abs();
+                                rtt_jitter_ms = rtt_jitter_ms * 0.75 + diff * 0.25;
+                                measured_rtt_ms = measured_rtt_ms * 0.7 + sample_ms * 0.3;
+                            }
+                        }
+                        Packet::LibraryResponse { games } => {
+                            if let Ok(json) = serde_json::to_string(&games) {
+                                notify_string(&jvm, &cb_ref, "onLibraryJson", &json);
+                            }
+                        }
+                        Packet::SessionStateUpdate(state) => {
+                            if let Ok(json) = serde_json::to_string(&state) {
+                                notify_string(&jvm, &cb_ref, "onSessionStateJson", &json);
+                            }
+                        }
+                        Packet::VideoShard(shard) => {
+                            if let Some(frame) = reassembler.push_shard(shard) {
+                                if frame.is_keyframe || pacer.should_render(frame.frame_id, 0) {
+                                    fps_counter += 1;
+                                    let codec_id = match frame.codec {
+                                        VideoCodecFormat::H264AnnexB => 1,
+                                        VideoCodecFormat::HevcAnnexB => 2,
+                                        VideoCodecFormat::JpegBaseline => 0,
+                                    };
+                                    notify_video_frame(
+                                        &jvm,
+                                        &cb_ref,
+                                        &frame.data,
+                                        i32::from(frame.width),
+                                        i32::from(frame.height),
+                                        codec_id,
+                                        frame.is_keyframe,
+                                    );
+                                }
+                            }
+                        }
+                        Packet::AudioFrame(audio) => {
+                            let pcm = decode_stereo_ima_adpcm(&audio.payload);
+                            if !pcm.is_empty() {
+                                notify_audio_pcm(&jvm, &cb_ref, &pcm, audio.sample_rate_hz as i32);
+                            }
+                        }
+                        Packet::AbrUpdate(dec) => {
+                            notify_abr(&jvm, &cb_ref, dec.target_bitrate_kbps as i32, i32::from(dec.fec_percentage));
+                        }
+                        _ => {}
                     }
                 }
             }

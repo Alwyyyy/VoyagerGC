@@ -1,0 +1,25 @@
+[package]
+name = "voyager-relay"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Lightweight WebSocket Signaling & Encrypted Relay for Voyager GC (Hugging Face Spaces ready)."
+
+[[bin]]
+name = "voyager-relay"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+futures-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-tungstenite.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

@@ -8,12 +8,15 @@ repository.workspace = true
 description.workspace = true
 
 [dependencies]
+anyhow.workspace = true
 chacha20poly1305.workspace = true
+futures-util.workspace = true
 rand.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+tokio-tungstenite.workspace = true
 tracing.workspace = true
 voyager-protocol = { path = "../voyager-protocol" }
 

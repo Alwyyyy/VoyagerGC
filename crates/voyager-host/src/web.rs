@@ -24,6 +24,7 @@ struct StatusResponse {
     udp_port: u16,
     web_port: u16,
     wan_summary: String,
+    relay_url: Option<String>,
     ticket_uri: String,
     encoder: String,
     drivers: DriversJson,
@@ -79,6 +80,8 @@ struct UpdateSettingsRequest {
     default_fps: u32,
     max_bitrate_kbps: u32,
     default_mode: LaunchMode,
+    #[serde(default)]
+    relay_url: Option<String>,
 }
 
 struct HttpRequest {
@@ -339,6 +342,7 @@ async fn handle_get_status(state: &HostRuntimeState) -> HttpResponse {
         udp_port: state.udp_port,
         web_port: state.web_port,
         wan_summary,
+        relay_url: cfg.pairing_ticket.relay_url.clone(),
         ticket_uri,
         encoder: state.encoder.as_label().to_string(),
         drivers: DriversJson {
@@ -566,11 +570,21 @@ async fn handle_update_settings(state: &HostRuntimeState, body: &[u8]) -> HttpRe
         _ => 120,
     };
     let max_bitrate = req.max_bitrate_kbps.clamp(2_000, 50_000);
+    let relay_url = req
+        .relay_url
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    if let Some(ref url) = relay_url {
+        if url.contains(char::is_whitespace) {
+            return HttpResponse::error(400, "Relay URL must not contain spaces");
+        }
+    }
 
     {
         let mut cfg = state.cfg.lock().await;
         cfg.host_name = host_name.clone();
         cfg.pairing_ticket.host_name = host_name.clone();
+        cfg.pairing_ticket.relay_url = relay_url.clone();
         cfg.stream_settings = HostStreamSettings {
             default_fps: fps,
             max_bitrate_kbps: max_bitrate,
@@ -582,6 +596,7 @@ async fn handle_update_settings(state: &HostRuntimeState, body: &[u8]) -> HttpRe
             }
         }
     }
+    let _ = state.relay_tx.send(relay_url);
 
     state
         .push_event(
@@ -667,6 +682,7 @@ mod tests {
     fn mock_state() -> Arc<HostRuntimeState> {
         let (ticket, _) = PairingTicket::generate("Unit-Test-Host", "127.0.0.1", 48900, None);
         let (tx, _rx) = watch::channel(false);
+        let (relay_tx, _relay_rx) = watch::channel(None);
         Arc::new(HostRuntimeState {
             cfg: Mutex::new(HostConfig {
                 host_name: "Unit-Test-Host".into(),
@@ -694,6 +710,7 @@ mod tests {
             session: Mutex::new(LiveSessionSnapshot::default()),
             events: Mutex::new(VecDeque::new()),
             shutdown_tx: tx,
+            relay_tx,
             persist_config: false,
         })
     }

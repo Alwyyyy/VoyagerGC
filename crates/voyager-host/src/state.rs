@@ -54,6 +54,7 @@ pub struct HostRuntimeState {
     pub session: Mutex<LiveSessionSnapshot>,
     pub events: Mutex<VecDeque<HostEvent>>,
     pub shutdown_tx: watch::Sender<bool>,
+    pub relay_tx: watch::Sender<Option<String>>,
     pub persist_config: bool,
 }
 

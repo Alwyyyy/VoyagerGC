@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::net::TcpListener;
-use tokio::sync::{watch, Mutex};
+use tokio::sync::{mpsc, watch, Mutex};
 use tracing::{info, warn};
 use uuid::Uuid;
 use voyager_protocol::abr::{AbrConfig, AbrController};
@@ -29,8 +29,9 @@ use voyager_protocol::library::{GameEntry, GameProfile, GameSource, LaunchMode};
 use voyager_protocol::media::{packetize_video_frame, VideoCodecFormat, VideoFrameMeta};
 use voyager_protocol::packet::{Packet, SessionState};
 use voyager_protocol::DEFAULT_UDP_PORT;
-use voyager_transport::crypto::PeerRole;
+use voyager_transport::crypto::{PeerRole, SessionCipher};
 use voyager_transport::lan_beacon::{run_lan_beacon, LanBeaconPayload};
+use voyager_transport::relay::{spawn_host_relay_loop, HostRelayEvent, RelaySendHandle};
 use voyager_transport::session::{detect_local_ipv4, EncryptedUdpEndpoint};
 
 #[derive(Parser)]
@@ -178,6 +179,11 @@ async fn run_host(
     let actual_web_port = web_listener.local_addr()?.port();
     let dashboard_url = format!("http://127.0.0.1:{actual_web_port}");
 
+    let initial_relay_url = cfg.pairing_ticket.relay_url.clone();
+    let host_key_for_relay = cfg.pairing_ticket.host_public_key_b64.clone();
+    let wan_hint_for_relay = cfg.pairing_ticket.wan_endpoint.clone();
+    let (relay_tx, mut relay_cfg_rx) = watch::channel(initial_relay_url);
+
     let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
     let state = Arc::new(state::HostRuntimeState {
         cfg: Mutex::new(cfg),
@@ -199,6 +205,7 @@ async fn run_host(
         session: Mutex::new(state::LiveSessionSnapshot::default()),
         events: Mutex::new(VecDeque::new()),
         shutdown_tx,
+        relay_tx,
         persist_config: true,
     });
 
@@ -227,6 +234,45 @@ async fn run_host(
     let ep_loop = Arc::clone(&endpoint);
     let state_loop = Arc::clone(&state);
 
+    let current_relay_handle: Arc<Mutex<Option<RelaySendHandle>>> = Arc::new(Mutex::new(None));
+    let (relay_event_tx, mut relay_event_rx) = mpsc::unbounded_channel::<HostRelayEvent>();
+    {
+        let relay_handle_slot = Arc::clone(&current_relay_handle);
+        let relay_cipher = Arc::new(SessionCipher::new(shared_key, PeerRole::Host));
+        tokio::spawn(async move {
+            let mut forward_task: Option<tokio::task::JoinHandle<()>> = None;
+            loop {
+                let maybe_url = relay_cfg_rx.borrow_and_update().clone();
+                if let Some(prev) = forward_task.take() {
+                    prev.abort();
+                }
+                *relay_handle_slot.lock().await = None;
+
+                if let Some(url) = maybe_url {
+                    let (handle, mut rx) = spawn_host_relay_loop(
+                        url,
+                        host_key_for_relay.clone(),
+                        wan_hint_for_relay.clone(),
+                        Arc::clone(&relay_cipher),
+                    );
+                    *relay_handle_slot.lock().await = Some(handle);
+                    let tx_fwd = relay_event_tx.clone();
+                    forward_task = Some(tokio::spawn(async move {
+                        while let Some(ev) = rx.recv().await {
+                            if tx_fwd.send(ev).is_err() {
+                                break;
+                            }
+                        }
+                    }));
+                }
+
+                if relay_cfg_rx.changed().await.is_err() {
+                    break;
+                }
+            }
+        });
+    }
+
     tokio::select! {
         _ = tokio::signal::ctrl_c() => {
             info!("Shutting down Voyager GC Host cleanly (Ctrl+C)...");
@@ -243,11 +289,41 @@ async fn run_host(
         }
         res = async move {
             loop {
-                let (packet, peer) = ep_loop.recv_packet().await?;
+                let (packet, target) = tokio::select! {
+                    recv = ep_loop.recv_packet() => {
+                        let (pkt, peer) = recv?;
+                        (pkt, ReplyTarget::Udp(peer))
+                    }
+                    Some(ev) = relay_event_rx.recv() => {
+                        match ev {
+                            HostRelayEvent::Packet { client_id, packet } => {
+                                let Some(handle) = current_relay_handle.lock().await.clone() else {
+                                    continue;
+                                };
+                                (packet, ReplyTarget::Relay(client_id, handle))
+                            }
+                            HostRelayEvent::ClientWanHint(addr_str) => {
+                                if let Ok(addr) = addr_str.parse::<SocketAddr>() {
+                                    info!("Relay signaled client WAN hint {}, firing UDP NAT punch", addr);
+                                    let _ = ep_loop.send_nat_punch(addr, 0x564F_5947).await;
+                                }
+                                continue;
+                            }
+                            HostRelayEvent::Status(msg) => {
+                                info!("Cloud Relay: {}", msg);
+                                state_loop.push_event("INFO", format!("Cloud Relay: {msg}")).await;
+                                continue;
+                            }
+                        }
+                    }
+                };
+                let peer_label = target.label();
                 match packet {
                     Packet::NatPunch { nonce } => {
-                        info!("UDP NAT hole-punch received from {} (nonce={})", peer, nonce);
-                        let _ = ep_loop.send_nat_punch(peer, nonce).await;
+                        if let ReplyTarget::Udp(peer) = target {
+                            info!("UDP NAT hole-punch received from {} (nonce={})", peer, nonce);
+                            let _ = ep_loop.send_nat_punch(peer, nonce).await;
+                        }
                     }
                     Packet::HandshakeHello {
                         client_name,
@@ -261,7 +337,7 @@ async fn run_host(
                             "Client '{}' ({}) connected from {} -> {}x{}@{}fps {:?} ({} kbps, bt_guard={})",
                             client_name,
                             device.model_name,
-                            peer,
+                            peer_label,
                             negotiated.width,
                             negotiated.height,
                             negotiated.fps,
@@ -279,7 +355,7 @@ async fn run_host(
                             let mut sess = state_loop.session.lock().await;
                             sess.connected_client = Some(client_name.clone());
                             sess.client_model = Some(device.model_name.clone());
-                            sess.peer_addr = Some(peer.to_string());
+                            sess.peer_addr = Some(peer_label.clone());
                             sess.codec = Some(format!("{:?}", negotiated.codec));
                             sess.width = negotiated.width;
                             sess.height = negotiated.height;
@@ -289,25 +365,25 @@ async fn run_host(
                         state_loop
                             .push_event(
                                 "INFO",
-                                format!("Client '{}' ({}) paired from {}", client_name, device.model_name, peer),
+                                format!("Client '{}' ({}) paired from {}", client_name, device.model_name, peer_label),
                             )
                             .await;
                         let host_name = state_loop.cfg.lock().await.host_name.clone();
-                        ep_loop
+                        target
                             .send_packet(
+                                &ep_loop,
                                 &Packet::HandshakeAck {
                                     host_name,
                                     negotiated,
                                     encoder_backend: encoder.as_label().into(),
                                 },
-                                peer,
                             )
                             .await?;
                     }
                     Packet::LibraryRequest => {
                         let list = state_loop.games.lock().await.clone();
-                        ep_loop
-                            .send_packet(&Packet::LibraryResponse { games: list }, peer)
+                        target
+                            .send_packet(&ep_loop, &Packet::LibraryResponse { games: list })
                             .await?;
                     }
                     Packet::AddManualGame {
@@ -339,8 +415,8 @@ async fn run_host(
                         state_loop
                             .push_event("INFO", format!("Added manual game '{title}' from mobile client"))
                             .await;
-                        ep_loop
-                            .send_packet(&Packet::LibraryResponse { games: list.clone() }, peer)
+                        target
+                            .send_packet(&ep_loop, &Packet::LibraryResponse { games: list.clone() })
                             .await?;
                     }
                     Packet::LaunchGame { game_id, mode } => {
@@ -365,30 +441,32 @@ async fn run_host(
                             state_loop
                                 .push_event(
                                     "INFO",
-                                    format!("Launching '{}' ({:?}) for {}", game.title, mode, peer),
+                                    format!("Launching '{}' ({:?}) for {}", game.title, mode, peer_label),
                                 )
                                 .await;
 
                             let ep_cb = Arc::clone(&ep_loop);
+                            let target_cb = target.clone();
                             if let Err(err) = launcher::launch_game_with_splash(&game, mode, move |st| {
                                 let ep_inner = Arc::clone(&ep_cb);
+                                let t_inner = target_cb.clone();
                                 async move {
-                                    let _ = ep_inner
-                                        .send_packet(&Packet::SessionStateUpdate(st), peer)
+                                    let _ = t_inner
+                                        .send_packet(&ep_inner, &Packet::SessionStateUpdate(st))
                                         .await;
                                 }
                             })
                             .await
                             {
                                 warn!("Failed to launch '{}': {}", game.title, err);
-                                let _ = ep_loop
-                                    .send_packet(&Packet::SessionStateUpdate(SessionState::Stopped), peer)
+                                let _ = target
+                                    .send_packet(&ep_loop, &Packet::SessionStateUpdate(SessionState::Stopped))
                                     .await;
                             }
                         } else {
                             warn!("Requested unknown game_id {}", game_id);
-                            let _ = ep_loop
-                                .send_packet(&Packet::SessionStateUpdate(SessionState::Library), peer)
+                            let _ = target
+                                .send_packet(&ep_loop, &Packet::SessionStateUpdate(SessionState::Library))
                                 .await;
                         }
                     }
@@ -399,27 +477,31 @@ async fn run_host(
                         max_frames,
                         codec,
                     } => {
+                        let effective_fps = if target.is_relay() { fps.min(30) } else { fps };
                         let gen = state_loop
                             .stream_generation
                             .fetch_add(1, Ordering::SeqCst)
                             .wrapping_add(1);
                         info!(
                             "Starting live stream #{} to {} ({}x{} @ {}fps, codec={:?}, max_frames={})",
-                            gen, peer, width, height, fps, codec, max_frames
+                            gen, peer_label, width, height, effective_fps, codec, max_frames
                         );
                         state_loop.stream_active.store(true, Ordering::SeqCst);
                         {
                             let mut sess = state_loop.session.lock().await;
                             sess.width = u32::from(width);
                             sess.height = u32::from(height);
-                            sess.target_fps = u32::from(fps);
+                            sess.target_fps = u32::from(effective_fps);
                             sess.codec = Some(format!("{:?}", codec));
                             sess.frames_sent = 0;
                         }
                         state_loop
                             .push_event(
                                 "INFO",
-                                format!("Started live video/audio stream to {} ({}x{}@{}fps)", peer, width, height, fps),
+                                format!(
+                                    "Started live video/audio stream to {} ({}x{}@{}fps)",
+                                    peer_label, width, height, effective_fps
+                                ),
                             )
                             .await;
                         let ep_stream = Arc::clone(&ep_loop);
@@ -430,24 +512,24 @@ async fn run_host(
                                 ep_stream,
                                 st_stream,
                                 gen,
-                                peer,
+                                target,
                                 width,
                                 height,
-                                fps,
+                                effective_fps,
                                 max_frames,
                                 codec,
                             );
                         });
                     }
                     Packet::StopStream => {
-                        info!("StopStream received from {}", peer);
+                        info!("StopStream received from {}", peer_label);
                         state_loop.stream_active.store(false, Ordering::SeqCst);
                         state_loop
-                            .push_event("INFO", format!("Stream stopped by client {peer}"))
+                            .push_event("INFO", format!("Stream stopped by client {peer_label}"))
                             .await;
                     }
                     Packet::StopSession => {
-                        info!("StopSession received from {}", peer);
+                        info!("StopSession received from {}", peer_label);
                         state_loop.stream_active.store(false, Ordering::SeqCst);
                         state_loop.gamepad.lock().await.disconnect();
                         if let Some(mut g) = state_loop.active_guard.lock().await.take() {
@@ -455,10 +537,10 @@ async fn run_host(
                         }
                         *state_loop.session.lock().await = state::LiveSessionSnapshot::default();
                         state_loop
-                            .push_event("INFO", format!("Session ended by client {peer}"))
+                            .push_event("INFO", format!("Session ended by client {peer_label}"))
                             .await;
-                        let _ = ep_loop
-                            .send_packet(&Packet::SessionStateUpdate(SessionState::Stopped), peer)
+                        let _ = target
+                            .send_packet(&ep_loop, &Packet::SessionStateUpdate(SessionState::Stopped))
                             .await;
                     }
                     Packet::GamepadInput { seq, state: gp_state } => {
@@ -476,17 +558,19 @@ async fn run_host(
                             sess.fec_percentage = decision.fec_percentage;
                             sess.rtt_ms = rtt;
                         }
-                        ep_loop.send_packet(&Packet::AbrUpdate(decision), peer).await?;
+                        target
+                            .send_packet(&ep_loop, &Packet::AbrUpdate(decision))
+                            .await?;
                     }
                     Packet::Ping { client_time_us } => {
                         let host_time_us = now_micros();
-                        ep_loop
+                        target
                             .send_packet(
+                                &ep_loop,
                                 &Packet::Pong {
                                     client_time_us,
                                     host_time_us,
                                 },
-                                peer,
                             )
                             .await?;
                     }
@@ -516,12 +600,42 @@ fn now_micros() -> u64 {
         .unwrap_or(0)
 }
 
+#[derive(Clone)]
+enum ReplyTarget {
+    Udp(SocketAddr),
+    Relay(u32, RelaySendHandle),
+}
+
+impl ReplyTarget {
+    fn label(&self) -> String {
+        match self {
+            Self::Udp(addr) => addr.to_string(),
+            Self::Relay(cid, _) => format!("relay:{cid}"),
+        }
+    }
+
+    fn is_relay(&self) -> bool {
+        matches!(self, Self::Relay(_, _))
+    }
+
+    async fn send_packet(&self, ep: &EncryptedUdpEndpoint, pkt: &Packet) -> anyhow::Result<()> {
+        match self {
+            Self::Udp(addr) => ep
+                .send_packet(pkt, *addr)
+                .await
+                .map(|_| ())
+                .map_err(Into::into),
+            Self::Relay(cid, handle) => handle.send_packet(*cid, pkt).await,
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_live_capture_stream_thread(
     endpoint: Arc<EncryptedUdpEndpoint>,
     state: Arc<state::HostRuntimeState>,
     stream_gen: u64,
-    peer: SocketAddr,
+    target: ReplyTarget,
     width: u16,
     height: u16,
     fps: u8,
@@ -539,12 +653,17 @@ fn run_live_capture_stream_thread(
     };
 
     let send_pkt = |pkt: &Packet| -> bool {
-        if let Some(ref h) = rt_handle {
-            h.block_on(endpoint.send_packet(pkt, peer)).is_ok()
-        } else if let Some(ref rt) = owned_rt {
-            rt.block_on(endpoint.send_packet(pkt, peer)).is_ok()
-        } else {
-            false
+        match &target {
+            ReplyTarget::Udp(peer) => {
+                if let Some(ref h) = rt_handle {
+                    h.block_on(endpoint.send_packet(pkt, *peer)).is_ok()
+                } else if let Some(ref rt) = owned_rt {
+                    rt.block_on(endpoint.send_packet(pkt, *peer)).is_ok()
+                } else {
+                    false
+                }
+            }
+            ReplyTarget::Relay(cid, handle) => handle.try_send_packet(*cid, pkt),
         }
     };
 
@@ -802,6 +921,7 @@ fn run_live_capture_stream_thread(
 
     info!(
         "Video/Audio stream thread stopped ({} video frames sent to {})",
-        sent_video_frames, peer
+        sent_video_frames,
+        target.label()
     );
 }
