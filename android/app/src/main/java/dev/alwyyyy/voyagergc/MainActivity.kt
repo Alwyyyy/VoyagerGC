@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlin.math.roundToInt
 
 private enum class ConsoleView { LIBRARY, SPLASH_LOADING, IN_GAME, QR_SCANNER }
 
@@ -49,6 +50,16 @@ class MainActivity : ComponentActivity() {
     private val audioPlayer = AudioStreamPlayer()
     private var nativeHandle: Long = 0L
 
+    @Suppress("DEPRECATION")
+    private fun detectDisplayRefreshHz(): Float {
+        val raw = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            display?.refreshRate ?: 60f
+        } else {
+            windowManager.defaultDisplay?.refreshRate ?: 60f
+        }
+        return raw.coerceIn(30f, 240f)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -63,9 +74,21 @@ class MainActivity : ComponentActivity() {
         val metrics = resources.displayMetrics
         val screenW = maxOf(metrics.widthPixels, metrics.heightPixels)
         val screenH = minOf(metrics.widthPixels, metrics.heightPixels)
-        val profileJson = VoyagerBridge.buildDeviceProfileJson(decoderCaps, screenW, screenH)
+        val displayHz = detectDisplayRefreshHz()
+        val hasPhysicalGamepad = VoyagerBridge.detectPhysicalGamepadConnected()
 
-        gamepadHandler = GamepadHandler { state ->
+        videoDecoder.setTargetFrameRate(displayHz.roundToInt().coerceIn(30, 120), displayHz)
+
+        val profileJson = VoyagerBridge.buildDeviceProfileJson(
+            caps = decoderCaps,
+            screenW = screenW,
+            screenH = screenH,
+            displayRefreshHz = displayHz.roundToInt(),
+            bluetoothGamepadActive = hasPhysicalGamepad,
+            wifiBand5Ghz = true,
+        )
+
+        fun sendGamepadToHost(state: MobileGamepadState) {
             val h = nativeHandle
             if (nativeLoaded && h != 0L) {
                 VoyagerBridge.nativeSendGamepad(
@@ -81,13 +104,18 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        gamepadHandler = GamepadHandler { state -> sendGamepadToHost(state) }
+
         setContent {
             VoyagerConsoleRoot(
                 decoderCaps = decoderCaps,
                 nativeLoaded = nativeLoaded,
                 profileJson = profileJson,
+                displayRefreshHz = displayHz,
+                hasPhysicalGamepad = hasPhysicalGamepad,
                 videoDecoder = videoDecoder,
                 audioPlayer = audioPlayer,
+                onSendGamepad = { sendGamepadToHost(it) },
                 onHandleChanged = { nativeHandle = it },
                 runOnUi = { block -> runOnUiThread(block) },
             )
@@ -124,13 +152,21 @@ private fun VoyagerConsoleRoot(
     decoderCaps: HardwareDecoderCapabilities,
     nativeLoaded: Boolean,
     profileJson: String,
+    displayRefreshHz: Float,
+    hasPhysicalGamepad: Boolean,
     videoDecoder: VideoSurfaceDecoder,
     audioPlayer: AudioStreamPlayer,
+    onSendGamepad: (MobileGamepadState) -> Unit,
     onHandleChanged: (Long) -> Unit,
     runOnUi: (() -> Unit) -> Unit,
 ) {
+    val panelHzInt = displayRefreshHz.roundToInt().coerceIn(30, 120)
     var view by remember { mutableStateOf(ConsoleView.LIBRARY) }
     var selectedMode by remember { mutableStateOf(MobileLaunchMode.PRIVATE_MONITOR_OFF) }
+    var requestedFpsCap by remember { mutableIntStateOf(panelHzInt) }
+    var vsyncPacerEnabled by remember { mutableStateOf(true) }
+    var showTouchGamepad by remember { mutableStateOf(!hasPhysicalGamepad) }
+
     var activeGame by remember { mutableStateOf<LibraryGameCard?>(null) }
     var showAddDialog by remember { mutableStateOf(false) }
     var showPairDialog by remember { mutableStateOf(false) }
@@ -140,11 +176,13 @@ private fun VoyagerConsoleRoot(
 
     var sessionHandle by remember { mutableLongStateOf(0L) }
     var hostStatus by remember { mutableStateOf("Not paired (Tap Scan QR or Paste URI)") }
+    var statusBannerNote by remember { mutableStateOf("") }
     var connectionPath by remember { mutableStateOf("Offline") }
     var negotiatedW by remember { mutableIntStateOf(1280) }
     var negotiatedH by remember { mutableIntStateOf(720) }
-    var negotiatedFps by remember { mutableIntStateOf(60) }
+    var negotiatedFps by remember { mutableIntStateOf(panelHzInt.coerceAtMost(decoderCaps.maxFpsAt1080p)) }
     var liveFps by remember { mutableIntStateOf(0) }
+    var liveRttMs by remember { mutableIntStateOf(0) }
     var liveBitrateKbps by remember { mutableIntStateOf(7000) }
     var liveFecPct by remember { mutableIntStateOf(10) }
     var splashStatus by remember { mutableStateOf("Starting game on host...") }
@@ -157,6 +195,13 @@ private fun VoyagerConsoleRoot(
     val accent = Color(0xFFF59E0B)
     val accentInk = Color(0xFF0D1014)
 
+    fun startStreamNow(handle: Long) {
+        val streamFps = negotiatedFps.coerceIn(30, requestedFpsCap.coerceIn(30, 120))
+        videoDecoder.setTargetFrameRate(streamFps, displayRefreshHz)
+        videoDecoder.setVsyncPacingEnabled(vsyncPacerEnabled)
+        VoyagerBridge.nativeStartStream(handle, negotiatedW, negotiatedH, streamFps, true)
+    }
+
     fun connectWithTicket(uri: String) {
         if (!nativeLoaded) {
             hostStatus = "Native Rust library not loaded on this ABI"
@@ -168,6 +213,7 @@ private fun VoyagerConsoleRoot(
             onHandleChanged(0L)
         }
         hostStatus = "Connecting (LAN Direct + WAN STUN race)..."
+        statusBannerNote = ""
         val cb = object : VoyagerSessionCallback {
             override fun onConnected(
                 hostName: String,
@@ -183,6 +229,8 @@ private fun VoyagerConsoleRoot(
                     negotiatedW = width
                     negotiatedH = height
                     negotiatedFps = fps
+                    statusBannerNote = ""
+                    videoDecoder.setTargetFrameRate(fps, displayRefreshHz)
                 }
             }
 
@@ -190,6 +238,12 @@ private fun VoyagerConsoleRoot(
                 runOnUi {
                     hostStatus = "Error: $message"
                     connectionPath = "Offline"
+                }
+            }
+
+            override fun onStatusNote(message: String) {
+                runOnUi {
+                    statusBannerNote = if (message == "Reconnected") "" else message
                 }
             }
 
@@ -230,7 +284,7 @@ private fun VoyagerConsoleRoot(
                             obj.has("InGame") -> {
                                 view = ConsoleView.IN_GAME
                                 if (sessionHandle != 0L) {
-                                    VoyagerBridge.nativeStartStream(sessionHandle, negotiatedW, negotiatedH, 30, true)
+                                    startStreamNow(sessionHandle)
                                 }
                             }
                         }
@@ -257,6 +311,10 @@ private fun VoyagerConsoleRoot(
             override fun onFpsTick(fps: Int) {
                 runOnUi { liveFps = fps }
             }
+
+            override fun onRttMs(rttMs: Int) {
+                runOnUi { liveRttMs = rttMs }
+            }
         }
 
         val handle = VoyagerBridge.nativeStartSession(
@@ -264,7 +322,7 @@ private fun VoyagerConsoleRoot(
             decoderCaps.modelName,
             profileJson,
             720,
-            60,
+            requestedFpsCap,
             cb,
         )
         sessionHandle = handle
@@ -312,7 +370,7 @@ private fun VoyagerConsoleRoot(
                                 letterSpacing = 1.5.sp,
                             )
                             Text(
-                                text = "$hostStatus | Path: $connectionPath",
+                                text = "$hostStatus | $connectionPath | Display ${panelHzInt}Hz",
                                 color = Color(0xFF98A6B8),
                                 fontSize = 12.sp,
                             )
@@ -457,17 +515,61 @@ private fun VoyagerConsoleRoot(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(
-                            text = "${decoderCaps.modelName} | Cap: ${decoderCaps.maxWidth}x${decoderCaps.maxHeight}@${decoderCaps.maxFpsAt1080p}fps | H.264 HW + XOR-FEC",
-                            color = Color(0xFF7B899C),
-                            fontSize = 11.sp,
-                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            val fpsOptions = listOf(panelHzInt, 60, 30).distinct()
+                            fpsOptions.forEach { cap ->
+                                val active = requestedFpsCap == cap
+                                Box(
+                                    modifier = Modifier
+                                        .background(
+                                            if (active) accent.copy(alpha = 0.18f) else surfaceColor,
+                                            RoundedCornerShape(6.dp),
+                                        )
+                                        .border(1.dp, if (active) accent else borderColor, RoundedCornerShape(6.dp))
+                                        .clickable { requestedFpsCap = cap }
+                                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                                ) {
+                                    Text(
+                                        text = if (cap == panelHzInt) "Auto ${cap}Hz" else "${cap} FPS",
+                                        color = if (active) accent else Color(0xFF98A6B8),
+                                        fontSize = 11.sp,
+                                    )
+                                }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .background(
+                                        if (vsyncPacerEnabled) accent.copy(alpha = 0.18f) else surfaceColor,
+                                        RoundedCornerShape(6.dp),
+                                    )
+                                    .border(
+                                        1.dp,
+                                        if (vsyncPacerEnabled) accent else borderColor,
+                                        RoundedCornerShape(6.dp),
+                                    )
+                                    .clickable {
+                                        vsyncPacerEnabled = !vsyncPacerEnabled
+                                        videoDecoder.setVsyncPacingEnabled(vsyncPacerEnabled)
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                            ) {
+                                Text(
+                                    text = if (vsyncPacerEnabled) "Frame Pacer: VSync Hz" else "Frame Pacer: Raw Min Lag",
+                                    color = if (vsyncPacerEnabled) accent else Color(0xFF98A6B8),
+                                    fontSize = 11.sp,
+                                )
+                            }
+                        }
+
                         if (sessionHandle != 0L) {
                             OutlinedButton(onClick = {
                                 view = ConsoleView.IN_GAME
-                                VoyagerBridge.nativeStartStream(sessionHandle, negotiatedW, negotiatedH, 30, true)
+                                startStreamNow(sessionHandle)
                             }) {
-                                Text("Live Stream Now", fontSize = 12.sp)
+                                Text("Live Stream (${negotiatedFps}Hz)", fontSize = 12.sp)
                             }
                         }
                     }
@@ -500,7 +602,7 @@ private fun VoyagerConsoleRoot(
                             onClick = {
                                 view = ConsoleView.IN_GAME
                                 if (nativeLoaded && sessionHandle != 0L) {
-                                    VoyagerBridge.nativeStartStream(sessionHandle, negotiatedW, negotiatedH, 30, true)
+                                    startStreamNow(sessionHandle)
                                 }
                             },
                             colors = ButtonDefaults.buttonColors(
@@ -539,26 +641,79 @@ private fun VoyagerConsoleRoot(
                             }
                         },
                     )
+
+                    if (showTouchGamepad) {
+                        VirtualGamepadOverlay(
+                            modifier = Modifier.fillMaxSize(),
+                            onGamepadState = onSendGamepad,
+                        )
+                    }
+
+                    // Top-left live HUD telemetry pill
+                    val pacerLabel = if (vsyncPacerEnabled) "VSync ${negotiatedFps}Hz" else "Raw"
+                    val notePart = if (statusBannerNote.isNotBlank()) " | $statusBannerNote" else ""
                     Text(
-                        text = "${activeGame?.title ?: "Live Stream"} | $connectionPath | ${liveFps}fps | ${liveBitrateKbps} kbps | FEC $liveFecPct%",
+                        text = "${activeGame?.title ?: "Stream"} | $connectionPath | ${liveFps}/${negotiatedFps}fps ($pacerLabel) | ${liveRttMs}ms | ${liveBitrateKbps} kbps | FEC $liveFecPct%$notePart",
                         color = Color.White,
-                        fontSize = 12.sp,
+                        fontSize = 11.sp,
                         modifier = Modifier
                             .align(Alignment.TopStart)
-                            .padding(12.dp)
+                            .padding(10.dp)
                             .background(Color(0xCC0D1014), RoundedCornerShape(6.dp))
                             .padding(horizontal = 10.dp, vertical = 6.dp),
                     )
-                    OutlinedButton(
-                        onClick = {
-                            videoDecoder.stopCodec()
-                            view = ConsoleView.LIBRARY
-                        },
+
+                    // Top-right quick controls (Pacer toggle, Touch Pad toggle, Exit)
+                    Row(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
-                            .padding(12.dp),
+                            .padding(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text("Exit Session")
+                        Box(
+                            modifier = Modifier
+                                .background(Color(0xCC0D1014), RoundedCornerShape(6.dp))
+                                .border(1.dp, if (vsyncPacerEnabled) accent else borderColor, RoundedCornerShape(6.dp))
+                                .clickable {
+                                    vsyncPacerEnabled = !vsyncPacerEnabled
+                                    videoDecoder.setVsyncPacingEnabled(vsyncPacerEnabled)
+                                }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                        ) {
+                            Text(
+                                text = if (vsyncPacerEnabled) "Pacer: VSync" else "Pacer: Raw",
+                                color = if (vsyncPacerEnabled) accent else Color.White,
+                                fontSize = 11.sp,
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .background(Color(0xCC0D1014), RoundedCornerShape(6.dp))
+                                .border(1.dp, if (showTouchGamepad) accent else borderColor, RoundedCornerShape(6.dp))
+                                .clickable { showTouchGamepad = !showTouchGamepad }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                        ) {
+                            Text(
+                                text = if (showTouchGamepad) "Touch: ON" else "Touch: OFF",
+                                color = if (showTouchGamepad) accent else Color.White,
+                                fontSize = 11.sp,
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .background(Color(0xCC991B1B), RoundedCornerShape(6.dp))
+                                .border(1.dp, Color(0xFFEF4444), RoundedCornerShape(6.dp))
+                                .clickable {
+                                    if (nativeLoaded && sessionHandle != 0L) {
+                                        VoyagerBridge.nativeStopStream(sessionHandle)
+                                    }
+                                    videoDecoder.stopCodec()
+                                    view = ConsoleView.LIBRARY
+                                }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                        ) {
+                            Text(text = "Exit", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
             }

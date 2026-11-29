@@ -31,6 +31,9 @@ Optional signed Windows drivers for virtual gamepad and virtual second monitor:
 - **Single-layer encrypted UDP:** Control, H.264 video, audio, and controller input travel over one `ChaCha20-Poly1305` UDP port.
 - **LAN + WAN P2P:** Auto-discovers hosts on local Wi-Fi and uses built-in RFC 5389 STUN + UDP hole-punching (`--wan`) for remote play without a separate VPN.
 - **Hardware H.264 + WASAPI audio:** Captures via DXGI/GDI into Windows Media Foundation H.264 (`AMDh264Encoder`, NVENC, or QSV) and streams 48 kHz WASAPI loopback audio compressed with 4:1 IMA-ADPCM.
+- **Auto-Hz VSync Frame Pacer (up to 120Hz):** Reads your phone's real display refresh rate (`60/90/120Hz`), locks `Surface.setFrameRate()`, and paces decoded frames onto hardware `Choreographer` VSync with latest-frame-wins low latency.
+- **Virtual Touch Gamepad + Physical Controllers:** Built-in multi-touch Xbox gamepad overlay when playing without a controller, plus automatic Bluetooth/USB controller passthrough via `ViGEmBus`.
+- **Auto-Reconnect & Windows Firewall Setup:** Measures live Ping/Pong RTT, automatically re-races LAN + WAN STUN if your phone switches networks, and opens UDP `48900` in Windows Firewall during install.
 - **Adaptive bitrate & XOR-FEC:** Recovers dropped wireless packets on the fly and guards against 2.4 GHz Wi-Fi/Bluetooth stalls and mid-range mobile decoder limits (`Error -5`).
 - **Display watchdog:** Restores multi-monitor setups and wakes standby screens automatically if the host exits (`Drop` guard + `restore-displays`).
 

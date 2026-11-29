@@ -1,10 +1,12 @@
 #![cfg(target_os = "android")]
 
+use crate::decoder::{FramePacer, FramePacingPolicy};
 use jni::objects::{GlobalRef, JClass, JObject, JString, JValue};
 use jni::sys::{jboolean, jint, jlong, jstring};
 use jni::JNIEnv;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 use voyager_protocol::abr::NetworkTelemetry;
@@ -34,6 +36,7 @@ enum ClientCommand {
         fps: u8,
         codec: VideoCodecFormat,
     },
+    StopStream,
     Gamepad(GamepadState),
     Stop,
 }
@@ -41,6 +44,13 @@ enum ClientCommand {
 struct SessionHandle {
     tx: mpsc::UnboundedSender<ClientCommand>,
     running: Arc<AtomicBool>,
+}
+
+fn now_micros() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_micros() as u64)
+        .unwrap_or(0)
 }
 
 #[no_mangle]
@@ -59,7 +69,7 @@ pub extern "system" fn Java_dev_alwyyyy_voyagergc_VoyagerBridge_nativeNegotiateP
     };
     let target = profile.negotiate_stream_target(
         requested_height.max(360) as u32,
-        requested_fps.max(30) as u32,
+        requested_fps.clamp(30, 120) as u32,
     );
     let Ok(out) = serde_json::to_string(&target) else {
         return std::ptr::null_mut();
@@ -137,7 +147,7 @@ pub extern "system" fn Java_dev_alwyyyy_voyagergc_VoyagerBridge_nativeStartSessi
 
             let lan_addr = match discover_lan_host(
                 &ticket.host_public_key_b64,
-                std::time::Duration::from_millis(400),
+                Duration::from_millis(450),
             )
             .await
             {
@@ -153,19 +163,29 @@ pub extern "system" fn Java_dev_alwyyyy_voyagergc_VoyagerBridge_nativeStartSessi
                 client_name: name_str,
                 device: profile,
                 requested_max_height: requested_height.max(360) as u32,
-                requested_fps: requested_fps.max(30) as u32,
+                requested_fps: requested_fps.clamp(30, 120) as u32,
             };
-            if let Some(a) = lan_addr {
-                let _ = endpoint.send_packet(&hello, a).await;
+
+            async fn send_race_hello(
+                endpoint: &EncryptedUdpEndpoint,
+                hello: &Packet,
+                lan_addr: Option<std::net::SocketAddr>,
+                wan_addr: Option<std::net::SocketAddr>,
+            ) {
+                if let Some(a) = lan_addr {
+                    let _ = endpoint.send_packet(hello, a).await;
+                }
+                if let Some(a) = wan_addr {
+                    let _ = endpoint.send_nat_punch(a, 0x5647_4333).await;
+                    let _ = endpoint.send_packet(hello, a).await;
+                }
             }
-            if let Some(a) = wan_addr {
-                let _ = endpoint.send_nat_punch(a, 0x5647_4333).await;
-                let _ = endpoint.send_packet(&hello, a).await;
-            }
+
+            send_race_hello(&endpoint, &hello, lan_addr, wan_addr).await;
 
             let mut host_addr = None;
             let mut path = ConnectionPath::LanDirect;
-            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(6);
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(6);
             while let Some(rem) = deadline.checked_duration_since(tokio::time::Instant::now()) {
                 match tokio::time::timeout(rem, endpoint.recv_packet()).await {
                     Ok(Ok((Packet::HandshakeAck { host_name, negotiated, encoder_backend }, peer))) => {
@@ -191,27 +211,52 @@ pub extern "system" fn Java_dev_alwyyyy_voyagergc_VoyagerBridge_nativeStartSessi
                 }
             }
 
-            let Some(peer) = host_addr else {
+            let Some(mut peer) = host_addr else {
                 notify_error(&jvm, &cb_ref, "Host unreachable over LAN and WAN STUN");
                 return;
             };
 
             let mut reassembler = FrameReassembler::new();
+            let mut pacer = FramePacer::new(FramePacingPolicy::PreferLowestLatency);
             let mut pad_seq = 0u32;
-            let mut telemetry_tick = tokio::time::interval(std::time::Duration::from_secs(1));
+            let mut telemetry_tick = tokio::time::interval(Duration::from_secs(1));
             let mut fps_counter = 0i32;
+            let mut measured_rtt_ms = 4.0f32;
+            let mut rtt_jitter_ms = 1.0f32;
+            let mut last_rx = tokio::time::Instant::now();
+            let mut reconnecting = false;
+            let mut active_stream: Option<(u16, u16, u8, VideoCodecFormat)> = None;
 
             while run_bg.load(Ordering::SeqCst) {
                 tokio::select! {
                     _ = telemetry_tick.tick() => {
-                        let _ = endpoint.send_packet(&Packet::TelemetryFeedback(NetworkTelemetry {
-                            rtt_ms: 4.0,
-                            jitter_ms: 1.0,
-                            packet_loss_pct: 0.0,
-                            decode_ms: 8.0,
-                            client_queue_frames: 0,
-                        }), peer).await;
+                        let idle = last_rx.elapsed();
+                        if idle >= Duration::from_secs(4) {
+                            if !reconnecting {
+                                reconnecting = true;
+                                notify_string(&jvm, &cb_ref, "onStatusNote", "Reconnecting (LAN + WAN race)...");
+                            }
+                            let refreshed_lan = discover_lan_host(
+                                &ticket.host_public_key_b64,
+                                Duration::from_millis(250),
+                            )
+                            .await
+                            .or(lan_addr);
+                            send_race_hello(&endpoint, &hello, refreshed_lan, wan_addr).await;
+                        } else {
+                            let _ = endpoint.send_packet(&Packet::Ping {
+                                client_time_us: now_micros(),
+                            }, peer).await;
+                            let _ = endpoint.send_packet(&Packet::TelemetryFeedback(NetworkTelemetry {
+                                rtt_ms: measured_rtt_ms,
+                                jitter_ms: rtt_jitter_ms,
+                                packet_loss_pct: 0.0,
+                                decode_ms: 6.0,
+                                client_queue_frames: 0,
+                            }), peer).await;
+                        }
                         notify_fps(&jvm, &cb_ref, fps_counter);
+                        notify_rtt(&jvm, &cb_ref, measured_rtt_ms.round() as i32);
                         fps_counter = 0;
                     }
                     cmd = rx.recv() => {
@@ -227,6 +272,8 @@ pub extern "system" fn Java_dev_alwyyyy_voyagergc_VoyagerBridge_nativeStartSessi
                                 }, peer).await;
                             }
                             Some(ClientCommand::StartStream { width, height, fps, codec }) => {
+                                active_stream = Some((width, height, fps, codec));
+                                pacer = FramePacer::new(FramePacingPolicy::PreferLowestLatency);
                                 let _ = endpoint.send_packet(&Packet::StartStream {
                                     width,
                                     height,
@@ -234,6 +281,10 @@ pub extern "system" fn Java_dev_alwyyyy_voyagergc_VoyagerBridge_nativeStartSessi
                                     max_frames: 0,
                                     codec,
                                 }, peer).await;
+                            }
+                            Some(ClientCommand::StopStream) => {
+                                active_stream = None;
+                                let _ = endpoint.send_packet(&Packet::StopStream, peer).await;
                             }
                             Some(ClientCommand::Gamepad(state)) => {
                                 pad_seq = pad_seq.wrapping_add(1);
@@ -246,8 +297,47 @@ pub extern "system" fn Java_dev_alwyyyy_voyagergc_VoyagerBridge_nativeStartSessi
                         }
                     }
                     recv = endpoint.recv_packet() => {
-                        if let Ok((packet, _)) = recv {
+                        if let Ok((packet, from)) = recv {
+                            last_rx = tokio::time::Instant::now();
                             match packet {
+                                Packet::HandshakeAck { host_name, negotiated, encoder_backend } => {
+                                    peer = from;
+                                    let is_wan = Some(from) == wan_addr && Some(from) != lan_addr;
+                                    let path_str = if is_wan { "WAN P2P" } else { "LAN Direct" };
+                                    notify_connected(
+                                        &jvm,
+                                        &cb_ref,
+                                        &host_name,
+                                        &encoder_backend,
+                                        path_str,
+                                        negotiated.width as i32,
+                                        negotiated.height as i32,
+                                        negotiated.fps as i32,
+                                    );
+                                    if reconnecting {
+                                        reconnecting = false;
+                                        notify_string(&jvm, &cb_ref, "onStatusNote", "Reconnected");
+                                        if let Some((w, h, fps, codec)) = active_stream {
+                                            pacer = FramePacer::new(FramePacingPolicy::PreferLowestLatency);
+                                            let _ = endpoint.send_packet(&Packet::StartStream {
+                                                width: w,
+                                                height: h,
+                                                fps,
+                                                max_frames: 0,
+                                                codec,
+                                            }, peer).await;
+                                        }
+                                    }
+                                }
+                                Packet::Pong { client_time_us, .. } => {
+                                    let now = now_micros();
+                                    if now >= client_time_us {
+                                        let sample_ms = ((now - client_time_us) as f32 / 1000.0).clamp(0.2, 500.0);
+                                        let diff = (sample_ms - measured_rtt_ms).abs();
+                                        rtt_jitter_ms = rtt_jitter_ms * 0.75 + diff * 0.25;
+                                        measured_rtt_ms = measured_rtt_ms * 0.7 + sample_ms * 0.3;
+                                    }
+                                }
                                 Packet::LibraryResponse { games } => {
                                     if let Ok(json) = serde_json::to_string(&games) {
                                         notify_string(&jvm, &cb_ref, "onLibraryJson", &json);
@@ -260,21 +350,23 @@ pub extern "system" fn Java_dev_alwyyyy_voyagergc_VoyagerBridge_nativeStartSessi
                                 }
                                 Packet::VideoShard(shard) => {
                                     if let Some(frame) = reassembler.push_shard(shard) {
-                                        fps_counter += 1;
-                                        let codec_id = match frame.codec {
-                                            VideoCodecFormat::H264AnnexB => 1,
-                                            VideoCodecFormat::HevcAnnexB => 2,
-                                            VideoCodecFormat::JpegBaseline => 0,
-                                        };
-                                        notify_video_frame(
-                                            &jvm,
-                                            &cb_ref,
-                                            &frame.data,
-                                            i32::from(frame.width),
-                                            i32::from(frame.height),
-                                            codec_id,
-                                            frame.is_keyframe,
-                                        );
+                                        if frame.is_keyframe || pacer.should_render(frame.frame_id, 0) {
+                                            fps_counter += 1;
+                                            let codec_id = match frame.codec {
+                                                VideoCodecFormat::H264AnnexB => 1,
+                                                VideoCodecFormat::HevcAnnexB => 2,
+                                                VideoCodecFormat::JpegBaseline => 0,
+                                            };
+                                            notify_video_frame(
+                                                &jvm,
+                                                &cb_ref,
+                                                &frame.data,
+                                                i32::from(frame.width),
+                                                i32::from(frame.height),
+                                                codec_id,
+                                                frame.is_keyframe,
+                                            );
+                                        }
                                     }
                                 }
                                 Packet::AudioFrame(audio) => {
@@ -365,9 +457,22 @@ pub extern "system" fn Java_dev_alwyyyy_voyagergc_VoyagerBridge_nativeStartStrea
     let _ = handle.tx.send(ClientCommand::StartStream {
         width: width.clamp(320, 1920) as u16,
         height: height.clamp(180, 1080) as u16,
-        fps: fps.clamp(15, 60) as u8,
+        fps: fps.clamp(15, 120) as u8,
         codec,
     });
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_alwyyyy_voyagergc_VoyagerBridge_nativeStopStream(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle_ptr: jlong,
+) {
+    if handle_ptr == 0 {
+        return;
+    }
+    let handle = unsafe { &*(handle_ptr as *const SessionHandle) };
+    let _ = handle.tx.send(ClientCommand::StopStream);
 }
 
 #[no_mangle]
@@ -412,6 +517,7 @@ pub extern "system" fn Java_dev_alwyyyy_voyagergc_VoyagerBridge_nativeStopSessio
     let _ = handle.tx.send(ClientCommand::Stop);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn notify_connected(
     jvm: &jni::JavaVM,
     cb: &GlobalRef,
@@ -518,5 +624,11 @@ fn notify_abr(jvm: &jni::JavaVM, cb: &GlobalRef, bitrate_kbps: i32, fec_pct: i32
 fn notify_fps(jvm: &jni::JavaVM, cb: &GlobalRef, fps: i32) {
     if let Ok(mut env) = jvm.attach_current_thread() {
         let _ = env.call_method(cb.as_obj(), "onFpsTick", "(I)V", &[JValue::Int(fps)]);
+    }
+}
+
+fn notify_rtt(jvm: &jni::JavaVM, cb: &GlobalRef, rtt_ms: i32) {
+    if let Ok(mut env) = jvm.attach_current_thread() {
+        let _ = env.call_method(cb.as_obj(), "onRttMs", "(I)V", &[JValue::Int(rtt_ms)]);
     }
 }

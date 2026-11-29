@@ -4,7 +4,7 @@ use crate::display::DisplayWatchdogGuard;
 use crate::input::VirtualGamepadBridge;
 use serde::Serialize;
 use std::collections::VecDeque;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::{watch, Mutex};
@@ -46,6 +46,7 @@ pub struct HostRuntimeState {
     pub web_port: u16,
     pub wan_summary: Mutex<String>,
     pub stream_active: Arc<AtomicBool>,
+    pub stream_generation: Arc<AtomicU64>,
     pub idr_requested: Arc<AtomicBool>,
     pub active_guard: Arc<Mutex<Option<DisplayWatchdogGuard>>>,
     pub gamepad: Arc<Mutex<VirtualGamepadBridge>>,

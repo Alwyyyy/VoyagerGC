@@ -2,6 +2,7 @@ package dev.alwyyyy.voyagergc
 
 import android.media.MediaCodecList
 import android.os.Build
+import android.view.InputDevice
 
 data class HardwareDecoderCapabilities(
     val modelName: String,
@@ -15,12 +16,14 @@ data class HardwareDecoderCapabilities(
 interface VoyagerSessionCallback {
     fun onConnected(hostName: String, encoderBackend: String, path: String, width: Int, height: Int, fps: Int)
     fun onError(message: String)
+    fun onStatusNote(message: String)
     fun onLibraryJson(json: String)
     fun onSessionStateJson(json: String)
     fun onVideoFrame(data: ByteArray, width: Int, height: Int, codecId: Int, isKeyframe: Boolean)
     fun onAudioPcm(samples: ShortArray, sampleRate: Int)
     fun onAbrUpdate(bitrateKbps: Int, fecPercentage: Int)
     fun onFpsTick(fps: Int)
+    fun onRttMs(rttMs: Int)
 }
 
 /**
@@ -31,6 +34,17 @@ object VoyagerBridge {
     private const val MIME_HEVC = "video/hevc"
     private const val MIME_AVC = "video/avc"
     private const val MIME_AV1 = "video/av01"
+
+    fun detectPhysicalGamepadConnected(): Boolean {
+        for (id in InputDevice.getDeviceIds()) {
+            val dev = InputDevice.getDevice(id) ?: continue
+            val src = dev.sources
+            val isPad = (src and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
+                (src and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK
+            if (isPad) return true
+        }
+        return false
+    }
 
     fun probeHardwareDecoder(): HardwareDecoderCapabilities {
         val list = MediaCodecList(MediaCodecList.REGULAR_CODECS)
@@ -72,6 +86,9 @@ object VoyagerBridge {
                     val caps = info.getCapabilitiesForType(MIME_AVC).videoCapabilities ?: continue
                     maxWidth = caps.supportedWidths.upper.coerceAtMost(1920)
                     maxHeight = caps.supportedHeights.upper.coerceAtMost(1080)
+                    if (caps.isSizeSupported(1920, 1080)) {
+                        maxFps = caps.getSupportedFrameRatesFor(1920, 1080).upper.toInt().coerceIn(30, 120)
+                    }
                     break
                 }
             }
@@ -87,21 +104,31 @@ object VoyagerBridge {
         )
     }
 
-    fun buildDeviceProfileJson(caps: HardwareDecoderCapabilities, screenW: Int, screenH: Int): String {
+    fun buildDeviceProfileJson(
+        caps: HardwareDecoderCapabilities,
+        screenW: Int,
+        screenH: Int,
+        displayRefreshHz: Int,
+        bluetoothGamepadActive: Boolean,
+        wifiBand5Ghz: Boolean,
+    ): String {
         val safeModel = caps.modelName.replace("\"", "'")
+        val safeHz = displayRefreshHz.coerceIn(30, 240)
         val maxPixelsPerSec = caps.maxWidth.toLong() * caps.maxHeight.toLong() * caps.maxFpsAt1080p.toLong()
         return """
             {
               "model_name": "$safeModel",
               "screen_width": $screenW,
               "screen_height": $screenH,
+              "display_refresh_hz": $safeHz,
               "max_decode_width": ${caps.maxWidth},
               "max_decode_height": ${caps.maxHeight},
               "max_decode_fps": ${caps.maxFpsAt1080p},
               "max_pixels_per_sec": $maxPixelsPerSec,
               "supports_hevc": ${caps.supportsHevc},
               "supports_av1": ${caps.supportsAv1},
-              "shared_24ghz_wifi_bt": true
+              "bluetooth_gamepad_active": $bluetoothGamepadActive,
+              "wifi_band_5ghz": $wifiBand5Ghz
             }
         """.trimIndent()
     }
@@ -129,6 +156,8 @@ object VoyagerBridge {
     external fun nativeAddManualGame(handle: Long, title: String, exePath: String)
 
     external fun nativeStartStream(handle: Long, width: Int, height: Int, fps: Int, preferH264: Boolean)
+
+    external fun nativeStopStream(handle: Long)
 
     external fun nativeSendGamepad(
         handle: Long,

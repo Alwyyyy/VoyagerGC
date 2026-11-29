@@ -23,7 +23,8 @@ WizardStyle=modern
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
-PrivilegesRequired=lowest
+PrivilegesRequired=admin
+PrivilegesRequiredOverridesAllowed=commandline dialog
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
@@ -45,4 +46,9 @@ Name: "{group}\{cm:UninstallProgram,Voyager GC}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\Voyager GC Host"; Filename: "{app}\voyager-gc-host.exe"; Parameters: "serve --wan"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
+Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""Voyager GC Host (UDP 48900)"""; Flags: runhidden; StatusMsg: "Configuring Windows Firewall..."
+Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""Voyager GC Host (UDP 48900)"" dir=in action=allow protocol=UDP localport=48900-48901 program=""{app}\voyager-gc-host.exe"" enable=yes"; Flags: runhidden; StatusMsg: "Allowing Voyager GC Host UDP ports in Windows Firewall..."
 Filename: "{app}\voyager-gc-host.exe"; Parameters: "serve --wan"; WorkingDir: "{app}"; Description: "Launch Voyager GC Host and open Web Dashboard"; Flags: nowait postinstall skipifsilent
+
+[UninstallRun]
+Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""Voyager GC Host (UDP 48900)"""; Flags: runhidden; RunOnceId: "RemoveVoyagerFirewallRule"

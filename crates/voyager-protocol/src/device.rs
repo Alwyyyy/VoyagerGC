@@ -7,11 +7,20 @@ pub enum VideoCodec {
     Av1,
 }
 
+fn default_refresh_hz() -> u32 {
+    60
+}
+
+fn default_wifi_5ghz() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceProfile {
     pub model_name: String,
     pub screen_width: u32,
     pub screen_height: u32,
+    #[serde(default = "default_refresh_hz")]
     pub display_refresh_hz: u32,
     pub max_decode_width: u32,
     pub max_decode_height: u32,
@@ -19,7 +28,9 @@ pub struct DeviceProfile {
     pub max_pixels_per_sec: u64,
     pub supports_hevc: bool,
     pub supports_av1: bool,
+    #[serde(default)]
     pub bluetooth_gamepad_active: bool,
+    #[serde(default = "default_wifi_5ghz")]
     pub wifi_band_5ghz: bool,
 }
 
@@ -52,16 +63,32 @@ impl DeviceProfile {
         }
     }
 
-    /// Computes an aspect-ratio-preserving resolution and FPS strictly within hardware decoder limits.
+    /// Computes an aspect-ratio-preserving resolution and FPS strictly within hardware decoder
+    /// and phone display refresh-rate limits, snapping cleanly to the panel's cadence.
     pub fn negotiate_stream_target(
         &self,
         requested_max_height: u32,
         requested_fps: u32,
     ) -> NegotiatedStreamTarget {
-        let safe_fps = requested_fps
-            .min(self.max_decode_fps)
-            .min(self.display_refresh_hz)
+        let display_hz = self.display_refresh_hz.clamp(30, 240);
+        let raw_fps = requested_fps
+            .min(self.max_decode_fps.max(30))
+            .min(display_hz)
             .clamp(30, 120);
+
+        // Snap to clean display refresh cadence to avoid pulldown micro-stutter
+        // (e.g., 120Hz -> 120/60/40/30, 90Hz -> 90/60/45/30, 60Hz -> 60/30).
+        let safe_fps = if raw_fps >= 115 && display_hz >= 120 {
+            120
+        } else if raw_fps >= 85 && display_hz >= 90 {
+            90
+        } else if raw_fps >= 58 {
+            60
+        } else if raw_fps >= 43 && display_hz == 90 {
+            45
+        } else {
+            raw_fps.clamp(30, 120)
+        };
 
         let aspect = (self.screen_width.max(1) as f64) / (self.screen_height.max(1) as f64);
 
@@ -147,5 +174,31 @@ mod tests {
         assert_eq!(target.width % 8, 0);
         assert_eq!(target.height % 8, 0);
         assert_eq!(target.fps, 60);
+    }
+
+    #[test]
+    fn negotiates_90hz_and_120hz_and_deserializes_android_profile_json() {
+        let json = r#"{
+            "model_name": "Pixel 9 Pro",
+            "screen_width": 2400,
+            "screen_height": 1080,
+            "display_refresh_hz": 120,
+            "max_decode_width": 1920,
+            "max_decode_height": 1080,
+            "max_decode_fps": 120,
+            "max_pixels_per_sec": 248832000,
+            "supports_hevc": true,
+            "supports_av1": true,
+            "bluetooth_gamepad_active": false,
+            "wifi_band_5ghz": true
+        }"#;
+        let profile: DeviceProfile = serde_json::from_str(json).expect("deserialize profile");
+        let target_120 = profile.negotiate_stream_target(720, 120);
+        assert_eq!(target_120.fps, 120);
+
+        let mut profile_90 = profile.clone();
+        profile_90.display_refresh_hz = 90;
+        let target_90 = profile_90.negotiate_stream_target(720, 120);
+        assert_eq!(target_90.fps, 90);
     }
 }

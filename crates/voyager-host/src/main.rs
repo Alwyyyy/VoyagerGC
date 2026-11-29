@@ -15,7 +15,7 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 use std::collections::VecDeque;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::net::TcpListener;
@@ -287,6 +287,7 @@ async fn cmd_serve(
         web_port: actual_web_port,
         wan_summary: Mutex::new(wan_summary.clone()),
         stream_active: Arc::new(AtomicBool::new(false)),
+        stream_generation: Arc::new(AtomicU64::new(0)),
         idr_requested: Arc::new(AtomicBool::new(false)),
         active_guard: Arc::new(Mutex::new(None)),
         gamepad: Arc::new(Mutex::new(input::VirtualGamepadBridge::new(
@@ -513,9 +514,13 @@ async fn cmd_serve(
                         max_frames,
                         codec,
                     } => {
+                        let gen = state_loop
+                            .stream_generation
+                            .fetch_add(1, Ordering::SeqCst)
+                            .wrapping_add(1);
                         info!(
-                            "Starting live stream to {} ({}x{} @ {}fps, codec={:?}, max_frames={})",
-                            peer, width, height, fps, codec, max_frames
+                            "Starting live stream #{} to {} ({}x{} @ {}fps, codec={:?}, max_frames={})",
+                            gen, peer, width, height, fps, codec, max_frames
                         );
                         state_loop.stream_active.store(true, Ordering::SeqCst);
                         {
@@ -539,6 +544,7 @@ async fn cmd_serve(
                             run_live_capture_stream_thread(
                                 ep_stream,
                                 st_stream,
+                                gen,
                                 peer,
                                 width,
                                 height,
@@ -629,6 +635,7 @@ fn now_micros() -> u64 {
 fn run_live_capture_stream_thread(
     endpoint: Arc<EncryptedUdpEndpoint>,
     state: Arc<state::HostRuntimeState>,
+    stream_gen: u64,
     peer: SocketAddr,
     width: u16,
     height: u16,
@@ -685,10 +692,12 @@ fn run_live_capture_stream_thread(
     };
 
     let running = Arc::clone(&state.stream_active);
+    let generation = Arc::clone(&state.stream_generation);
     let idr_req = Arc::clone(&state.idr_requested);
 
-    let target_fps = fps.clamp(15, 60);
-    let interval = Duration::from_micros(1_000_000 / u64::from(target_fps));
+    let target_fps = fps.clamp(15, 120);
+    let interval = Duration::from_nanos(1_000_000_000 / u64::from(target_fps));
+    let mut next_frame_deadline = std::time::Instant::now();
     let audio_cfg = audio::AudioCaptureConfig::low_latency_stereo(LaunchMode::PrivateMonitorOff);
     let samples_per_frame = audio_cfg.samples_per_frame();
     let mut audio_framer = audio::AudioFramer::new(audio_cfg);
@@ -748,11 +757,15 @@ fn run_live_capture_stream_thread(
     let mut sent_video_frames = 0u32;
     let mut input_idx = 0u64;
 
-    while running.load(Ordering::SeqCst) {
+    while running.load(Ordering::SeqCst) && generation.load(Ordering::SeqCst) == stream_gen {
         if max_frames > 0 && sent_video_frames >= max_frames {
             break;
         }
-        let tick_start = std::time::Instant::now();
+        next_frame_deadline += interval;
+        let now_tick = std::time::Instant::now();
+        if next_frame_deadline + interval < now_tick {
+            next_frame_deadline = now_tick + interval;
+        }
         let (kbps, fec_pct) = read_abr();
         let capture_us = now_micros();
 
@@ -890,9 +903,15 @@ fn run_live_capture_stream_thread(
             }
         }
 
-        let elapsed = tick_start.elapsed();
-        if let Some(wait) = interval.checked_sub(elapsed) {
-            std::thread::sleep(wait);
+        // Hybrid high-precision host frame pacing (avoids Windows 15.6ms sleep drift at 60/90/120Hz)
+        let now = std::time::Instant::now();
+        if let Some(remaining) = next_frame_deadline.checked_duration_since(now) {
+            if remaining > Duration::from_millis(2) {
+                std::thread::sleep(remaining - Duration::from_millis(2));
+            }
+            while std::time::Instant::now() < next_frame_deadline {
+                std::thread::yield_now();
+            }
         }
     }
 

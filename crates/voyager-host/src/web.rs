@@ -554,7 +554,12 @@ async fn handle_update_settings(state: &HostRuntimeState, body: &[u8]) -> HttpRe
     if host_name.is_empty() || host_name.len() > 64 {
         return HttpResponse::error(400, "Host name must be between 1 and 64 characters");
     }
-    let fps = if req.default_fps <= 30 { 30 } else { 60 };
+    let fps = match req.default_fps {
+        0..=35 => 30,
+        36..=75 => 60,
+        76..=105 => 90,
+        _ => 120,
+    };
     let max_bitrate = req.max_bitrate_kbps.clamp(2_000, 50_000);
 
     {
@@ -676,6 +681,7 @@ mod tests {
             web_port: 48900,
             wan_summary: Mutex::new("disabled".into()),
             stream_active: Arc::new(AtomicBool::new(false)),
+            stream_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             idr_requested: Arc::new(AtomicBool::new(false)),
             active_guard: Arc::new(Mutex::new(None)),
             gamepad: Arc::new(Mutex::new(VirtualGamepadBridge::new(false))),
