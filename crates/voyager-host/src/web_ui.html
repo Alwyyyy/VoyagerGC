@@ -1,0 +1,1839 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Voyager GC Host Dashboard</title>
+  <style>
+    :root {
+      --bg: #0D1014;
+      --surface: #141920;
+      --surface-2: #1A212B;
+      --border: #26303D;
+      --border-strong: #374557;
+      --ink: #EEF2F6;
+      --ink-muted: #98A6B8;
+      --accent: #F59E0B;
+      --accent-hover: #D97706;
+      --accent-ink: #0D1014;
+      --accent-soft: rgba(245, 158, 11, 0.14);
+      --ok: #22C55E;
+      --ok-soft: rgba(34, 197, 94, 0.14);
+      --warn: #F59E0B;
+      --warn-soft: rgba(245, 158, 11, 0.14);
+      --danger: #EF4444;
+      --danger-soft: rgba(239, 68, 68, 0.16);
+      --radius-sm: 6px;
+      --radius-md: 10px;
+      --radius-lg: 14px;
+      --shadow-lift: 0 10px 28px rgba(0, 0, 0, 0.36);
+      --font-sans: "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
+      --font-mono: "Cascadia Mono", "Consolas", ui-monospace, monospace;
+      --sidebar-w: 248px;
+    }
+
+    [data-theme="light"] {
+      --bg: #F3F1EB;
+      --surface: #FFFFFF;
+      --surface-2: #EAE6DC;
+      --border: #D4CEC1;
+      --border-strong: #B6AEA0;
+      --ink: #141920;
+      --ink-muted: #4C5866;
+      --accent: #B45309;
+      --accent-hover: #92400E;
+      --accent-ink: #FFFFFF;
+      --accent-soft: rgba(180, 83, 9, 0.12);
+      --ok: #15803D;
+      --ok-soft: rgba(21, 128, 61, 0.12);
+      --warn: #B45309;
+      --warn-soft: rgba(180, 83, 9, 0.12);
+      --danger: #B91C1C;
+      --danger-soft: rgba(185, 28, 28, 0.12);
+      --shadow-lift: 0 10px 24px rgba(20, 25, 32, 0.12);
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      min-height: 100%;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: var(--font-sans);
+      font-size: 15px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    a[href], button, select, summary, label[for], [role="tab"] {
+      cursor: pointer;
+    }
+
+    button:disabled, input:disabled, select:disabled {
+      cursor: not-allowed;
+      opacity: 0.55;
+    }
+
+    :focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
+
+    .app-shell {
+      display: grid;
+      grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
+      min-height: 100vh;
+    }
+
+    .app-shell.collapsed {
+      --sidebar-w: 72px;
+    }
+
+    .sidebar {
+      background: var(--surface);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      padding: 16px 12px;
+      gap: 20px;
+      position: sticky;
+      top: 0;
+      height: 100vh;
+    }
+
+    .brand-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 4px 6px;
+      min-height: 44px;
+    }
+
+    .brand-mark {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .brand-monogram {
+      width: 34px;
+      height: 34px;
+      border-radius: var(--radius-sm);
+      background: var(--accent);
+      color: var(--accent-ink);
+      font-weight: 800;
+      font-size: 14px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      letter-spacing: 0.04em;
+    }
+
+    .brand-text {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+    }
+
+    .brand-name {
+      font-weight: 700;
+      font-size: 15px;
+      letter-spacing: 0.02em;
+      white-space: nowrap;
+    }
+
+    .brand-sub {
+      font-size: 12px;
+      color: var(--ink-muted);
+      white-space: nowrap;
+    }
+
+    .app-shell.collapsed .brand-text,
+    .app-shell.collapsed .nav-group-label,
+    .app-shell.collapsed .nav-label,
+    .app-shell.collapsed .sidebar-foot-text,
+    .app-shell.collapsed #themeToggleLabel {
+      display: none;
+    }
+
+    .app-shell.collapsed #themeToggleBtn {
+      padding: 10px;
+      width: 44px;
+      align-self: center;
+    }
+
+    .app-shell.collapsed .brand-row {
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .icon-btn {
+      min-width: 44px;
+      min-height: 44px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border);
+      background: transparent;
+      color: var(--ink);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      transition: background 120ms ease, border-color 120ms ease;
+    }
+
+    .icon-btn:hover {
+      background: var(--surface-2);
+      border-color: var(--border-strong);
+    }
+
+    .icon-btn:active {
+      transform: translateY(1px);
+    }
+
+    .nav-group {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .nav-group-label {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--ink-muted);
+      padding: 0 10px 4px;
+    }
+
+    .nav-item {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      width: 100%;
+      min-height: 44px;
+      padding: 10px 12px;
+      border: 1px solid transparent;
+      border-radius: var(--radius-sm);
+      background: transparent;
+      color: var(--ink-muted);
+      font-family: inherit;
+      font-size: 14px;
+      font-weight: 500;
+      text-align: left;
+      transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+    }
+
+    .nav-item:hover {
+      background: var(--surface-2);
+      color: var(--ink);
+    }
+
+    .nav-item.active {
+      background: var(--accent-soft);
+      color: var(--ink);
+      font-weight: 700;
+      border-color: var(--accent);
+    }
+
+    .nav-item svg {
+      width: 18px;
+      height: 18px;
+      flex-shrink: 0;
+    }
+
+    .app-shell.collapsed .nav-item {
+      justify-content: center;
+      padding: 10px;
+    }
+
+    .sidebar-foot {
+      margin-top: auto;
+      padding-top: 12px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .sidebar-foot-text {
+      font-size: 12px;
+      color: var(--ink-muted);
+      padding: 0 6px;
+    }
+
+    .main-column {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+    }
+
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px 14px;
+      padding: 12px 24px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      min-height: 64px;
+    }
+
+    .topbar-left {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-width: 0;
+      flex: 1 1 auto;
+    }
+
+    .mobile-menu-btn {
+      display: none;
+    }
+
+    .page-title {
+      margin: 0;
+      font-size: 19px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .topbar-right {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .status-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 12px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      font-size: 13px;
+      font-weight: 600;
+    }
+
+    .status-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--ok);
+      flex-shrink: 0;
+    }
+
+    .status-dot.warn {
+      background: var(--warn);
+    }
+
+    .status-dot.danger {
+      background: var(--danger);
+    }
+
+    .content {
+      padding: 24px;
+      max-width: 1220px;
+      width: 100%;
+    }
+
+    .view-panel {
+      display: none;
+    }
+
+    .view-panel.active {
+      display: block;
+    }
+
+    .alert-banner {
+      padding: 12px 16px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border);
+      background: var(--surface);
+      margin-bottom: 18px;
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      font-size: 14px;
+    }
+
+    .alert-banner.visible {
+      display: flex;
+    }
+
+    .alert-banner.error {
+      border-color: var(--danger);
+      background: var(--danger-soft);
+    }
+
+    .alert-banner.ok {
+      border-color: var(--ok);
+      background: var(--ok-soft);
+    }
+
+    .overview-grid {
+      display: grid;
+      grid-template-columns: minmax(300px, 400px) minmax(0, 1fr);
+      gap: 24px;
+      align-items: start;
+    }
+
+    .stack {
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 20px;
+    }
+
+    .panel-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+
+    .panel h2 {
+      margin: 0;
+      font-size: 16px;
+      font-weight: 700;
+    }
+
+    .panel-desc {
+      margin: 4px 0 0;
+      font-size: 13px;
+      color: var(--ink-muted);
+    }
+
+    .qr-frame {
+      background: #FFFFFF;
+      border-radius: var(--radius-md);
+      padding: 16px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      margin: 16px 0;
+      border: 1px solid var(--border);
+    }
+
+    .qr-frame img {
+      display: block;
+      width: 240px;
+      height: 240px;
+      max-width: 100%;
+      height: auto;
+    }
+
+    .field-label {
+      display: block;
+      font-size: 13px;
+      font-weight: 600;
+      margin-bottom: 6px;
+      color: var(--ink);
+    }
+
+    .input, .select {
+      width: 100%;
+      min-height: 44px;
+      padding: 10px 12px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--ink);
+      font-family: inherit;
+      font-size: 14px;
+    }
+
+    .input.mono {
+      font-family: var(--font-mono);
+      font-size: 12px;
+    }
+
+    .input-row {
+      display: flex;
+      gap: 8px;
+      align-items: stretch;
+    }
+
+    .btn {
+      min-height: 44px;
+      padding: 10px 16px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-strong);
+      background: var(--surface-2);
+      color: var(--ink);
+      font-family: inherit;
+      font-size: 14px;
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      white-space: nowrap;
+      transition: background 120ms ease, border-color 120ms ease;
+    }
+
+    .btn:hover:not(:disabled) {
+      background: var(--border);
+    }
+
+    .btn:active:not(:disabled) {
+      transform: translateY(1px);
+    }
+
+    .btn-primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: var(--accent-ink);
+    }
+
+    .btn-primary:hover:not(:disabled) {
+      background: var(--accent-hover);
+      border-color: var(--accent-hover);
+    }
+
+    .btn-danger {
+      background: var(--danger-soft);
+      border-color: var(--danger);
+      color: var(--ink);
+    }
+
+    .btn-danger:hover:not(:disabled) {
+      background: var(--danger);
+      color: #FFFFFF;
+    }
+
+    .kv-list {
+      margin: 14px 0 0;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .kv-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 12px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--border);
+      font-size: 14px;
+    }
+
+    .kv-row:last-child {
+      padding-bottom: 0;
+      border-bottom: 0;
+    }
+
+    .kv-key {
+      color: var(--ink-muted);
+      flex-shrink: 0;
+    }
+
+    .kv-val {
+      font-family: var(--font-mono);
+      font-size: 13px;
+      text-align: right;
+      word-break: break-word;
+    }
+
+    .tag {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 4px;
+      font-size: 12px;
+      font-weight: 700;
+      font-family: var(--font-sans);
+    }
+
+    .tag-ok {
+      background: var(--ok-soft);
+      color: var(--ok);
+    }
+
+    .tag-warn {
+      background: var(--warn-soft);
+      color: var(--warn);
+    }
+
+    .empty-box {
+      padding: 20px;
+      border: 1px dashed var(--border-strong);
+      border-radius: var(--radius-sm);
+      color: var(--ink-muted);
+      font-size: 14px;
+    }
+
+    .empty-box strong {
+      display: block;
+      color: var(--ink);
+      margin-bottom: 4px;
+    }
+
+    .telemetry-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+      gap: 12px;
+      margin-top: 12px;
+    }
+
+    .metric-cell {
+      padding: 12px;
+      border-radius: var(--radius-sm);
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+    }
+
+    .metric-label {
+      font-size: 12px;
+      color: var(--ink-muted);
+      margin-bottom: 4px;
+    }
+
+    .metric-value {
+      font-family: var(--font-mono);
+      font-size: 16px;
+      font-weight: 700;
+    }
+
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      align-items: flex-end;
+      margin-bottom: 20px;
+    }
+
+    .toolbar-grow {
+      flex: 1 1 220px;
+    }
+
+    .toolbar-select {
+      flex: 0 1 240px;
+    }
+
+    .games-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+      gap: 18px;
+    }
+
+    .game-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .game-cover-wrap {
+      aspect-ratio: 16 / 9;
+      background: var(--surface-2);
+      position: relative;
+      overflow: hidden;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .game-cover-wrap img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+
+    .game-monogram {
+      font-size: 28px;
+      font-weight: 800;
+      color: var(--ink-muted);
+      letter-spacing: 0.06em;
+    }
+
+    .game-body {
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      flex: 1;
+    }
+
+    .game-meta {
+      font-size: 12px;
+      color: var(--ink-muted);
+    }
+
+    .game-title {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 700;
+      line-height: 1.3;
+    }
+
+    .game-actions {
+      margin-top: auto;
+      display: flex;
+      gap: 8px;
+    }
+
+    .game-actions .btn {
+      flex: 1;
+      min-height: 44px;
+      padding: 8px 12px;
+    }
+
+    .form-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 16px;
+    }
+
+    .form-actions {
+      margin-top: 20px;
+      display: flex;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .table-wrap {
+      overflow-x: auto;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+    }
+
+    th, td {
+      padding: 10px 12px;
+      text-align: left;
+      border-bottom: 1px solid var(--border);
+    }
+
+    th {
+      background: var(--surface-2);
+      color: var(--ink-muted);
+      font-weight: 600;
+    }
+
+    tr:last-child td {
+      border-bottom: 0;
+    }
+
+    td.mono {
+      font-family: var(--font-mono);
+      white-space: nowrap;
+    }
+
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.65);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      z-index: 50;
+    }
+
+    .modal-backdrop.open {
+      display: flex;
+    }
+
+    .modal-card {
+      width: 100%;
+      max-width: 480px;
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-lg);
+      padding: 22px;
+      box-shadow: var(--shadow-lift);
+    }
+
+    .modal-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 16px;
+    }
+
+    .modal-head h2 {
+      margin: 0;
+      font-size: 18px;
+    }
+
+    .drawer-backdrop {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.6);
+      z-index: 35;
+    }
+
+    .drawer-backdrop.open {
+      display: block;
+    }
+
+    @media (max-width: 960px) {
+      .overview-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    @media (max-width: 760px) {
+      .app-shell,
+      .app-shell.collapsed {
+        grid-template-columns: 1fr;
+      }
+
+      .sidebar {
+        position: fixed;
+        top: 0;
+        left: 0;
+        bottom: 0;
+        width: 268px;
+        z-index: 45;
+        transform: translateX(-100%);
+        transition: transform 140ms ease;
+      }
+
+      .sidebar.mobile-open {
+        transform: translateX(0);
+        box-shadow: var(--shadow-lift);
+      }
+
+      .desktop-collapse-btn {
+        display: none;
+      }
+
+      .mobile-menu-btn {
+        display: inline-flex;
+      }
+
+      .topbar {
+        padding: 12px 16px;
+      }
+
+      .topbar-right {
+        width: 100%;
+        justify-content: space-between;
+      }
+
+      .content {
+        padding: 16px;
+      }
+
+      .input-row {
+        flex-direction: column;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        transition: none !important;
+        animation: none !important;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div id="drawerBackdrop" class="drawer-backdrop" aria-hidden="true"></div>
+
+  <div id="appShell" class="app-shell">
+    <aside id="sidebar" class="sidebar" aria-label="Host navigation">
+      <div class="brand-row">
+        <div class="brand-mark">
+          <span class="brand-monogram" aria-hidden="true">VG</span>
+          <div class="brand-text">
+            <span class="brand-name">Voyager GC</span>
+            <span class="brand-sub">PC Cloud Host</span>
+          </div>
+        </div>
+        <button
+          id="collapseBtn"
+          type="button"
+          class="icon-btn desktop-collapse-btn"
+          aria-label="Toggle navigation width"
+          aria-expanded="true"
+          title="Collapse navigation"
+        >
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+            <path d="M12.5 4.5L7 10l5.5 5.5"/>
+          </svg>
+        </button>
+      </div>
+
+      <nav class="nav-group" aria-label="Primary sections">
+        <div class="nav-group-label">Host Control</div>
+        <button type="button" class="nav-item active" data-view="overview" aria-current="page">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+            <rect x="3" y="3" width="6" height="6" rx="1"/>
+            <rect x="11" y="3" width="6" height="6" rx="1"/>
+            <rect x="3" y="11" width="6" height="6" rx="1"/>
+            <path d="M11 14h6M14 11v6"/>
+          </svg>
+          <span class="nav-label">Overview &amp; Pair</span>
+        </button>
+        <button type="button" class="nav-item" data-view="library">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+            <rect x="2.5" y="5.5" width="15" height="9" rx="3"/>
+            <path d="M6.5 8.5v3M5 10h3M13 9.5h.01M15 10.5h.01"/>
+          </svg>
+          <span class="nav-label">Game Library</span>
+        </button>
+        <button type="button" class="nav-item" data-view="settings">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+            <circle cx="10" cy="10" r="3"/>
+            <path d="M10 2.5v2M10 15.5v2M2.5 10h2M15.5 10h2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M15.3 4.7l-1.4 1.4M6.1 13.9l-1.4 1.4"/>
+          </svg>
+          <span class="nav-label">Stream Settings</span>
+        </button>
+        <button type="button" class="nav-item" data-view="diagnostics">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+            <path d="M3 10h3l2-5 3 10 2-5h4"/>
+          </svg>
+          <span class="nav-label">Diagnostics</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-foot">
+        <div class="sidebar-foot-text" id="sidebarVersion">Localhost Control Plane</div>
+        <button id="themeToggleBtn" type="button" class="btn" aria-label="Switch color theme" title="Switch color theme">
+          <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+            <circle cx="10" cy="10" r="4"/>
+            <path d="M10 2.5v2M10 15.5v2M2.5 10h2M15.5 10h2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M15.3 4.7l-1.4 1.4M6.1 13.9l-1.4 1.4"/>
+          </svg>
+          <span id="themeToggleLabel">Light Mode</span>
+        </button>
+      </div>
+    </aside>
+
+    <div class="main-column">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button
+            id="mobileMenuBtn"
+            type="button"
+            class="icon-btn mobile-menu-btn"
+            aria-label="Open navigation menu"
+            aria-expanded="false"
+          >
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+              <path d="M3 5.5h14M3 10h14M3 14.5h14"/>
+            </svg>
+          </button>
+          <h1 id="pageTitle" class="page-title">Overview &amp; Pair</h1>
+        </div>
+
+        <div class="topbar-right">
+          <div class="status-chip" id="hostStatusChip">
+            <span class="status-dot" id="hostStatusDot" aria-hidden="true"></span>
+            <span id="hostStatusLabel">Connecting to host...</span>
+          </div>
+          <button id="refreshBtn" type="button" class="btn">Refresh</button>
+        </div>
+      </header>
+
+      <main class="content">
+        <div id="alertBanner" class="alert-banner" role="status" aria-live="polite">
+          <span id="alertText"></span>
+          <button id="alertDismiss" type="button" class="btn" style="min-height:36px;padding:4px 10px;">Dismiss</button>
+        </div>
+
+        <section id="view-overview" class="view-panel active" aria-labelledby="overviewHeading">
+          <h2 id="overviewHeading" class="sr-only">Overview and Device Pairing</h2>
+          <div class="overview-grid">
+            <article class="panel">
+              <div class="panel-head">
+                <div>
+                  <h2>Pair Android Phone</h2>
+                  <p class="panel-desc">Open Voyager GC on your phone and tap Scan QR.</p>
+                </div>
+              </div>
+
+              <div class="qr-frame">
+                <img
+                  id="qrImage"
+                  src="/api/qr.svg"
+                  width="240"
+                  height="240"
+                  fetchpriority="high"
+                  alt="Voyager GC pairing QR code"
+                >
+              </div>
+
+              <label class="field-label" for="ticketUriInput">Pairing Ticket URI</label>
+              <div class="input-row">
+                <input
+                  id="ticketUriInput"
+                  class="input mono"
+                  type="text"
+                  readonly
+                  value="Loading ticket..."
+                >
+                <button id="copyTicketBtn" type="button" class="btn btn-primary">Copy URI</button>
+              </div>
+
+              <div class="kv-list">
+                <div class="kv-row">
+                  <span class="kv-key">Host Name</span>
+                  <span class="kv-val" id="kvHostName">Loading...</span>
+                </div>
+                <div class="kv-row">
+                  <span class="kv-key">LAN UDP Endpoint</span>
+                  <span class="kv-val" id="kvLanEndpoint">Loading...</span>
+                </div>
+                <div class="kv-row">
+                  <span class="kv-key">WAN P2P (STUN)</span>
+                  <span class="kv-val" id="kvWanEndpoint">Loading...</span>
+                </div>
+              </div>
+            </article>
+
+            <div class="stack">
+              <article class="panel">
+                <div class="panel-head">
+                  <div>
+                    <h2>Active Stream Session</h2>
+                    <p class="panel-desc">Live connection state reported by the host UDP server.</p>
+                  </div>
+                  <button id="stopStreamBtn" type="button" class="btn btn-danger" style="display:none;">
+                    Stop Stream
+                  </button>
+                </div>
+
+                <div id="sessionEmpty" class="empty-box">
+                  <strong>Waiting for a client connection</strong>
+                  No mobile device is streaming right now. Scan the QR code on the left or launch a game from your phone to view live bitrate, FPS, and FEC telemetry here.
+                </div>
+
+                <div id="sessionLive" style="display:none;">
+                  <div class="kv-list" style="margin-top:0;">
+                    <div class="kv-row">
+                      <span class="kv-key">Connected Device</span>
+                      <span class="kv-val" id="sessClient"></span>
+                    </div>
+                    <div class="kv-row">
+                      <span class="kv-key">Peer Address</span>
+                      <span class="kv-val" id="sessPeer"></span>
+                    </div>
+                    <div class="kv-row">
+                      <span class="kv-key">Active Game</span>
+                      <span class="kv-val" id="sessGame"></span>
+                    </div>
+                  </div>
+
+                  <div class="telemetry-grid">
+                    <div class="metric-cell">
+                      <div class="metric-label">Resolution &amp; Target</div>
+                      <div class="metric-value" id="sessRes"></div>
+                    </div>
+                    <div class="metric-cell">
+                      <div class="metric-label">ABR Bitrate</div>
+                      <div class="metric-value" id="sessBitrate"></div>
+                    </div>
+                    <div class="metric-cell">
+                      <div class="metric-label">XOR-FEC Overhead</div>
+                      <div class="metric-value" id="sessFec"></div>
+                    </div>
+                    <div class="metric-cell">
+                      <div class="metric-label">Codec &amp; Frames</div>
+                      <div class="metric-value" id="sessFrames"></div>
+                    </div>
+                  </div>
+                </div>
+              </article>
+
+              <article class="panel">
+                <div class="panel-head">
+                  <div>
+                    <h2>Hardware &amp; Driver Readiness</h2>
+                    <p class="panel-desc">Detected directly from this Windows PC.</p>
+                  </div>
+                  <button id="restoreDisplaysQuickBtn" type="button" class="btn">Restore Monitors</button>
+                </div>
+
+                <div class="kv-list" style="margin-top:0;">
+                  <div class="kv-row">
+                    <span class="kv-key">Hardware Encoder</span>
+                    <span class="kv-val" id="kvEncoder">Loading...</span>
+                  </div>
+                  <div class="kv-row">
+                    <span class="kv-key">ViGEmBus (Virtual Gamepad)</span>
+                    <span class="kv-val" id="kvVigem">Loading...</span>
+                  </div>
+                  <div class="kv-row">
+                    <span class="kv-key">SudoVDA (Virtual Display)</span>
+                    <span class="kv-val" id="kvSudoVda">Loading...</span>
+                  </div>
+                  <div class="kv-row">
+                    <span class="kv-key">Display Topology</span>
+                    <span class="kv-val" id="kvDisplays">Loading...</span>
+                  </div>
+                  <div class="kv-row">
+                    <span class="kv-key">Detected Games</span>
+                    <span class="kv-val" id="kvGameCount">Loading...</span>
+                  </div>
+                </div>
+              </article>
+            </div>
+          </div>
+        </section>
+
+        <section id="view-library" class="view-panel" aria-labelledby="libraryHeading">
+          <h2 id="libraryHeading" class="sr-only">Game Library</h2>
+          <div class="toolbar">
+            <div class="toolbar-grow">
+              <label class="field-label" for="gameSearchInput">Filter Games</label>
+              <input id="gameSearchInput" class="input" type="search" placeholder="Search by title or source...">
+            </div>
+            <div class="toolbar-select">
+              <label class="field-label" for="launchModeSelect">Launch Mode</label>
+              <select id="launchModeSelect" class="select">
+                <option value="PrivateMonitorOff">Private (Monitor Off)</option>
+                <option value="GhostBackground">Ghost (Second Screen)</option>
+                <option value="Desktop">Desktop Mirror</option>
+              </select>
+            </div>
+            <button id="rescanGamesBtn" type="button" class="btn">Rescan Steam</button>
+            <button id="openAddGameBtn" type="button" class="btn btn-primary">Add Game</button>
+          </div>
+
+          <div id="gamesLoading" class="empty-box">
+            <strong>Loading game library</strong>
+            Scanning Steam manifests and custom entries from this PC...
+          </div>
+
+          <div id="gamesEmpty" class="empty-box" style="display:none;">
+            <strong>No games matched</strong>
+            Install Steam titles or click Add Game to register any Windows .exe file.
+          </div>
+
+          <div id="gamesGrid" class="games-grid"></div>
+        </section>
+
+        <section id="view-settings" class="view-panel" aria-labelledby="settingsHeading">
+          <h2 id="settingsHeading" class="sr-only">Stream Settings</h2>
+          <article class="panel" style="max-width:740px;">
+            <div class="panel-head">
+              <div>
+                <h2>Host &amp; Stream Configuration</h2>
+                <p class="panel-desc">Saved to host-config.json on this PC.</p>
+              </div>
+            </div>
+
+            <form id="settingsForm">
+              <div class="form-grid">
+                <div>
+                  <label class="field-label" for="setHostName">Host Name</label>
+                  <input id="setHostName" class="input" type="text" required maxlength="64" placeholder="My Gaming PC">
+                </div>
+                <div>
+                  <label class="field-label" for="setDefaultFps">Default Target FPS</label>
+                  <select id="setDefaultFps" class="select">
+                    <option value="30">30 FPS (Battery &amp; Stable WAN)</option>
+                    <option value="60">60 FPS (Smooth Action)</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="field-label" for="setMaxBitrate">Max Bitrate (kbps)</label>
+                  <input id="setMaxBitrate" class="input" type="number" min="2000" max="50000" step="500" required>
+                </div>
+                <div>
+                  <label class="field-label" for="setDefaultMode">Default Launch Mode</label>
+                  <select id="setDefaultMode" class="select">
+                    <option value="PrivateMonitorOff">Private (Monitor Off)</option>
+                    <option value="GhostBackground">Ghost (Second Screen)</option>
+                    <option value="Desktop">Desktop Mirror</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="form-actions">
+                <button id="saveSettingsBtn" type="submit" class="btn btn-primary">Save Configuration</button>
+              </div>
+            </form>
+          </article>
+        </section>
+
+        <section id="view-diagnostics" class="view-panel" aria-labelledby="diagHeading">
+          <h2 id="diagHeading" class="sr-only">Diagnostics and Event Log</h2>
+          <div class="stack">
+            <article class="panel">
+              <div class="panel-head">
+                <div>
+                  <h2>Display &amp; Session Recovery</h2>
+                  <p class="panel-desc">Use these tools if a monitor stays asleep or a window opens off-screen.</p>
+                </div>
+              </div>
+              <div class="form-actions" style="margin-top:0;">
+                <button id="diagRestoreDisplaysBtn" type="button" class="btn btn-primary">Restore Physical Monitors</button>
+                <button id="diagRescueWindowsBtn" type="button" class="btn">Rescue Off-Screen Windows</button>
+                <button id="diagStopStreamBtn" type="button" class="btn btn-danger">Force Stop Stream</button>
+              </div>
+            </article>
+
+            <article class="panel">
+              <div class="panel-head">
+                <div>
+                  <h2>Host Event Log</h2>
+                  <p class="panel-desc">Most recent events recorded by voyager-gc-host.</p>
+                </div>
+                <button id="reloadEventsBtn" type="button" class="btn">Reload Log</button>
+              </div>
+
+              <div id="eventsEmpty" class="empty-box">
+                <strong>No host events recorded yet</strong>
+                Server actions, pairing handshakes, and stream state changes will appear here.
+              </div>
+
+              <div id="eventsTableWrap" class="table-wrap" style="display:none;">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Time</th>
+                      <th>Level</th>
+                      <th>Event</th>
+                    </tr>
+                  </thead>
+                  <tbody id="eventsBody"></tbody>
+                </table>
+              </div>
+            </article>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <div id="addGameModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="addModalTitle">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="addModalTitle">Add Custom Game</h2>
+        <button id="closeAddModalBtn" type="button" class="icon-btn" aria-label="Close modal">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+            <path d="M5 5l10 10M15 5L5 15"/>
+          </svg>
+        </button>
+      </div>
+      <form id="addGameForm" class="stack" style="gap:14px;">
+        <div>
+          <label class="field-label" for="addTitle">Game Title</label>
+          <input id="addTitle" class="input" type="text" required placeholder="Game title">
+        </div>
+        <div>
+          <label class="field-label" for="addExe">Windows Executable Path</label>
+          <input id="addExe" class="input mono" type="text" required placeholder="C:\Games\MyGame\game.exe">
+        </div>
+        <div>
+          <label class="field-label" for="addCover">Cover Image Path (optional)</label>
+          <input id="addCover" class="input mono" type="text" placeholder="C:\Games\MyGame\cover.jpg">
+        </div>
+        <div class="form-actions" style="margin-top:6px;justify-content:flex-end;">
+          <button id="cancelAddModalBtn" type="button" class="btn">Cancel</button>
+          <button id="submitAddGameBtn" type="submit" class="btn btn-primary">Save Game</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      const state = {
+        view: "overview",
+        status: null,
+        games: [],
+        events: [],
+        lastTrigger: null,
+        settingsLoaded: false
+      };
+
+      const el = {
+        shell: document.getElementById("appShell"),
+        sidebar: document.getElementById("sidebar"),
+        drawerBackdrop: document.getElementById("drawerBackdrop"),
+        collapseBtn: document.getElementById("collapseBtn"),
+        mobileMenuBtn: document.getElementById("mobileMenuBtn"),
+        themeToggleBtn: document.getElementById("themeToggleBtn"),
+        themeToggleLabel: document.getElementById("themeToggleLabel"),
+        pageTitle: document.getElementById("pageTitle"),
+        hostStatusDot: document.getElementById("hostStatusDot"),
+        hostStatusLabel: document.getElementById("hostStatusLabel"),
+        refreshBtn: document.getElementById("refreshBtn"),
+        alertBanner: document.getElementById("alertBanner"),
+        alertText: document.getElementById("alertText"),
+        alertDismiss: document.getElementById("alertDismiss"),
+        qrImage: document.getElementById("qrImage"),
+        ticketUriInput: document.getElementById("ticketUriInput"),
+        copyTicketBtn: document.getElementById("copyTicketBtn"),
+        kvHostName: document.getElementById("kvHostName"),
+        kvLanEndpoint: document.getElementById("kvLanEndpoint"),
+        kvWanEndpoint: document.getElementById("kvWanEndpoint"),
+        kvEncoder: document.getElementById("kvEncoder"),
+        kvVigem: document.getElementById("kvVigem"),
+        kvSudoVda: document.getElementById("kvSudoVda"),
+        kvDisplays: document.getElementById("kvDisplays"),
+        kvGameCount: document.getElementById("kvGameCount"),
+        sessionEmpty: document.getElementById("sessionEmpty"),
+        sessionLive: document.getElementById("sessionLive"),
+        stopStreamBtn: document.getElementById("stopStreamBtn"),
+        sessClient: document.getElementById("sessClient"),
+        sessPeer: document.getElementById("sessPeer"),
+        sessGame: document.getElementById("sessGame"),
+        sessRes: document.getElementById("sessRes"),
+        sessBitrate: document.getElementById("sessBitrate"),
+        sessFec: document.getElementById("sessFec"),
+        sessFrames: document.getElementById("sessFrames"),
+        gameSearchInput: document.getElementById("gameSearchInput"),
+        launchModeSelect: document.getElementById("launchModeSelect"),
+        gamesLoading: document.getElementById("gamesLoading"),
+        gamesEmpty: document.getElementById("gamesEmpty"),
+        gamesGrid: document.getElementById("gamesGrid"),
+        rescanGamesBtn: document.getElementById("rescanGamesBtn"),
+        openAddGameBtn: document.getElementById("openAddGameBtn"),
+        addGameModal: document.getElementById("addGameModal"),
+        closeAddModalBtn: document.getElementById("closeAddModalBtn"),
+        cancelAddModalBtn: document.getElementById("cancelAddModalBtn"),
+        addGameForm: document.getElementById("addGameForm"),
+        addTitle: document.getElementById("addTitle"),
+        addExe: document.getElementById("addExe"),
+        addCover: document.getElementById("addCover"),
+        settingsForm: document.getElementById("settingsForm"),
+        setHostName: document.getElementById("setHostName"),
+        setDefaultFps: document.getElementById("setDefaultFps"),
+        setMaxBitrate: document.getElementById("setMaxBitrate"),
+        setDefaultMode: document.getElementById("setDefaultMode"),
+        eventsEmpty: document.getElementById("eventsEmpty"),
+        eventsTableWrap: document.getElementById("eventsTableWrap"),
+        eventsBody: document.getElementById("eventsBody"),
+        restoreDisplaysQuickBtn: document.getElementById("restoreDisplaysQuickBtn"),
+        diagRestoreDisplaysBtn: document.getElementById("diagRestoreDisplaysBtn"),
+        diagRescueWindowsBtn: document.getElementById("diagRescueWindowsBtn"),
+        diagStopStreamBtn: document.getElementById("diagStopStreamBtn"),
+        reloadEventsBtn: document.getElementById("reloadEventsBtn")
+      };
+
+      const viewTitles = {
+        overview: "Overview & Pair",
+        library: "Game Library",
+        settings: "Stream Settings",
+        diagnostics: "Diagnostics"
+      };
+
+      function showAlert(msg, kind) {
+        el.alertText.textContent = msg;
+        el.alertBanner.className = "alert-banner visible " + (kind || "");
+      }
+
+      function clearAlert() {
+        el.alertBanner.className = "alert-banner";
+        el.alertText.textContent = "";
+      }
+
+      function applyTheme(theme) {
+        document.documentElement.setAttribute("data-theme", theme);
+        try { localStorage.setItem("voyager-theme", theme); } catch (_) {}
+        el.themeToggleLabel.textContent = theme === "dark" ? "Light Mode" : "Dark Mode";
+      }
+
+      try {
+        const savedTheme = localStorage.getItem("voyager-theme");
+        if (savedTheme === "light" || savedTheme === "dark") applyTheme(savedTheme);
+      } catch (_) {}
+
+      el.themeToggleBtn.addEventListener("click", function () {
+        const current = document.documentElement.getAttribute("data-theme") || "dark";
+        applyTheme(current === "dark" ? "light" : "dark");
+      });
+
+      function setView(viewName) {
+        state.view = viewName;
+        el.pageTitle.textContent = viewTitles[viewName] || "Overview & Pair";
+        document.querySelectorAll(".view-panel").forEach(function (sec) {
+          sec.classList.toggle("active", sec.id === "view-" + viewName);
+        });
+        document.querySelectorAll(".nav-item[data-view]").forEach(function (btn) {
+          const active = btn.getAttribute("data-view") === viewName;
+          btn.classList.toggle("active", active);
+          if (active) btn.setAttribute("aria-current", "page");
+          else btn.removeAttribute("aria-current");
+        });
+        closeMobileDrawer();
+      }
+
+      document.querySelectorAll(".nav-item[data-view]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          setView(btn.getAttribute("data-view"));
+        });
+      });
+
+      el.collapseBtn.addEventListener("click", function () {
+        const collapsed = el.shell.classList.toggle("collapsed");
+        el.collapseBtn.setAttribute("aria-expanded", String(!collapsed));
+      });
+
+      function openMobileDrawer() {
+        el.sidebar.classList.add("mobile-open");
+        el.drawerBackdrop.classList.add("open");
+        el.mobileMenuBtn.setAttribute("aria-expanded", "true");
+      }
+
+      function closeMobileDrawer() {
+        el.sidebar.classList.remove("mobile-open");
+        el.drawerBackdrop.classList.remove("open");
+        el.mobileMenuBtn.setAttribute("aria-expanded", "false");
+      }
+
+      el.mobileMenuBtn.addEventListener("click", function () {
+        if (el.sidebar.classList.contains("mobile-open")) closeMobileDrawer();
+        else openMobileDrawer();
+      });
+
+      el.drawerBackdrop.addEventListener("click", closeMobileDrawer);
+      el.alertDismiss.addEventListener("click", clearAlert);
+
+      function openAddModal() {
+        state.lastTrigger = document.activeElement;
+        el.addGameModal.classList.add("open");
+        el.addTitle.focus();
+      }
+
+      function closeAddModal() {
+        el.addGameModal.classList.remove("open");
+        if (state.lastTrigger && typeof state.lastTrigger.focus === "function") {
+          state.lastTrigger.focus();
+        }
+      }
+
+      el.openAddGameBtn.addEventListener("click", openAddModal);
+      el.closeAddModalBtn.addEventListener("click", closeAddModal);
+      el.cancelAddModalBtn.addEventListener("click", closeAddModal);
+      el.addGameModal.addEventListener("click", function (ev) {
+        if (ev.target === el.addGameModal) closeAddModal();
+      });
+
+      document.addEventListener("keydown", function (ev) {
+        if (ev.key === "Escape") {
+          if (el.addGameModal.classList.contains("open")) {
+            closeAddModal();
+          } else if (el.sidebar.classList.contains("mobile-open")) {
+            closeMobileDrawer();
+            el.mobileMenuBtn.focus();
+          }
+        }
+      });
+
+      function statusBadge(ok, okLabel, badLabel) {
+        const span = document.createElement("span");
+        span.className = "tag " + (ok ? "tag-ok" : "tag-warn");
+        span.textContent = ok ? okLabel : badLabel;
+        return span;
+      }
+
+      async function apiJson(path, options) {
+        const res = await fetch(path, options);
+        const text = await res.text();
+        let data = null;
+        try { data = text ? JSON.parse(text) : {}; } catch (_) {}
+        if (!res.ok) {
+          throw new Error((data && data.error) || ("HTTP " + res.status));
+        }
+        return data;
+      }
+
+      function renderStatus(data) {
+        state.status = data;
+        el.hostStatusDot.className = "status-dot" + (data.stream_active ? " warn" : "");
+        el.hostStatusLabel.textContent = data.stream_active
+          ? "Streaming to " + (data.session.connected_client || "Client")
+          : "Host Online (Port " + data.udp_port + ")";
+
+        el.ticketUriInput.value = data.ticket_uri || "";
+        el.kvHostName.textContent = data.host_name;
+        el.kvLanEndpoint.textContent = data.lan_ip + ":" + data.udp_port;
+        el.kvWanEndpoint.textContent = data.wan_summary;
+        el.kvEncoder.textContent = data.encoder;
+
+        el.kvVigem.textContent = "";
+        el.kvVigem.appendChild(statusBadge(data.drivers.vigem_bus_installed, "Ready", "Not Installed"));
+
+        el.kvSudoVda.textContent = "";
+        el.kvSudoVda.appendChild(statusBadge(data.drivers.sudo_vda_installed, "Ready", "Optional / Missing"));
+
+        el.kvDisplays.textContent =
+          data.displays.monitor_count + " monitor(s), " +
+          data.displays.virtual_width + "x" + data.displays.virtual_height;
+        el.kvGameCount.textContent = String(data.games_count) + " title(s)";
+
+        const connected = Boolean(data.session && data.session.connected_client);
+        el.sessionEmpty.style.display = connected ? "none" : "block";
+        el.sessionLive.style.display = connected ? "block" : "none";
+        el.stopStreamBtn.style.display = data.stream_active ? "inline-flex" : "none";
+
+        if (connected) {
+          el.sessClient.textContent =
+            data.session.connected_client +
+            (data.session.client_model ? " (" + data.session.client_model + ")" : "");
+          el.sessPeer.textContent = data.session.peer_addr || "Unknown";
+          el.sessGame.textContent = data.session.active_game_title || "Desktop / Library";
+          el.sessRes.textContent =
+            data.session.width + "x" + data.session.height + " @ " + data.session.target_fps + " fps";
+          el.sessBitrate.textContent = data.session.bitrate_kbps + " kbps";
+          el.sessFec.textContent = data.session.fec_percentage + "%";
+          el.sessFrames.textContent =
+            (data.session.codec || "H.264") + " / " + data.session.frames_sent;
+        }
+
+        if (!state.settingsLoaded && data.stream_settings) {
+          el.setHostName.value = data.host_name;
+          el.setDefaultFps.value = String(data.stream_settings.default_fps);
+          el.setMaxBitrate.value = String(data.stream_settings.max_bitrate_kbps);
+          el.setDefaultMode.value = data.stream_settings.default_mode;
+          el.launchModeSelect.value = data.stream_settings.default_mode;
+          state.settingsLoaded = true;
+        }
+      }
+
+      function initialsFor(title) {
+        const parts = (title || "VG").trim().split(/\s+/);
+        return parts.slice(0, 2).map(function (w) { return w[0] || ""; }).join("").toUpperCase() || "VG";
+      }
+
+      function renderGames() {
+        el.gamesLoading.style.display = "none";
+        const query = (el.gameSearchInput.value || "").trim().toLowerCase();
+        const filtered = state.games.filter(function (g) {
+          if (!query) return true;
+          return g.title.toLowerCase().includes(query) || String(g.source).toLowerCase().includes(query);
+        });
+
+        el.gamesGrid.textContent = "";
+        if (filtered.length === 0) {
+          el.gamesEmpty.style.display = "block";
+          return;
+        }
+        el.gamesEmpty.style.display = "none";
+
+        filtered.forEach(function (g) {
+          const card = document.createElement("article");
+          card.className = "game-card";
+
+          const coverWrap = document.createElement("div");
+          coverWrap.className = "game-cover-wrap";
+          if (g.has_cover) {
+            const img = document.createElement("img");
+            img.src = "/api/cover/" + encodeURIComponent(g.id);
+            img.alt = g.title + " cover";
+            img.width = 320;
+            img.height = 180;
+            img.loading = "lazy";
+            img.onerror = function () {
+              coverWrap.textContent = "";
+              const mono = document.createElement("span");
+              mono.className = "game-monogram";
+              mono.textContent = initialsFor(g.title);
+              coverWrap.appendChild(mono);
+            };
+            coverWrap.appendChild(img);
+          } else {
+            const mono = document.createElement("span");
+            mono.className = "game-monogram";
+            mono.textContent = initialsFor(g.title);
+            coverWrap.appendChild(mono);
+          }
+
+          const body = document.createElement("div");
+          body.className = "game-body";
+
+          const meta = document.createElement("div");
+          meta.className = "game-meta";
+          meta.textContent = g.source;
+
+          const title = document.createElement("h3");
+          title.className = "game-title";
+          title.textContent = g.title;
+
+          const actions = document.createElement("div");
+          actions.className = "game-actions";
+
+          const launchBtn = document.createElement("button");
+          launchBtn.type = "button";
+          launchBtn.className = "btn btn-primary";
+          launchBtn.textContent = "Launch";
+          launchBtn.addEventListener("click", function () {
+            launchGame(g);
+          });
+          actions.appendChild(launchBtn);
+
+          if (g.source === "Manual") {
+            const delBtn = document.createElement("button");
+            delBtn.type = "button";
+            delBtn.className = "btn";
+            delBtn.textContent = "Remove";
+            delBtn.addEventListener("click", function () {
+              deleteGame(g);
+            });
+            actions.appendChild(delBtn);
+          }
+
+          body.appendChild(meta);
+          body.appendChild(title);
+          body.appendChild(actions);
+
+          card.appendChild(coverWrap);
+          card.appendChild(body);
+          el.gamesGrid.appendChild(card);
+        });
+      }
+
+      function renderEvents(list) {
+        state.events = list || [];
+        el.eventsBody.textContent = "";
+        if (state.events.length === 0) {
+          el.eventsEmpty.style.display = "block";
+          el.eventsTableWrap.style.display = "none";
+          return;
+        }
+        el.eventsEmpty.style.display = "none";
+        el.eventsTableWrap.style.display = "block";
+
+        state.events.slice().reverse().forEach(function (ev) {
+          const tr = document.createElement("tr");
+          const tdTime = document.createElement("td");
+          tdTime.className = "mono";
+          tdTime.textContent = new Date(ev.timestamp_sec * 1000).toLocaleTimeString();
+
+          const tdLvl = document.createElement("td");
+          tdLvl.textContent = ev.level;
+
+          const tdMsg = document.createElement("td");
+          tdMsg.textContent = ev.message;
+
+          tr.appendChild(tdTime);
+          tr.appendChild(tdLvl);
+          tr.appendChild(tdMsg);
+          el.eventsBody.appendChild(tr);
+        });
+      }
+
+      async function loadStatus() {
+        try {
+          const data = await apiJson("/api/status");
+          renderStatus(data);
+        } catch (err) {
+          el.hostStatusDot.className = "status-dot danger";
+          el.hostStatusLabel.textContent = "Host Unreachable";
+          showAlert("Could not reach Voyager GC host API: " + err.message, "error");
+        }
+      }
+
+      async function loadGames() {
+        try {
+          const data = await apiJson("/api/games");
+          state.games = data.games || [];
+          renderGames();
+        } catch (err) {
+          el.gamesLoading.style.display = "none";
+          showAlert("Failed to load games: " + err.message, "error");
+        }
+      }
+
+      async function loadEvents() {
+        try {
+          const data = await apiJson("/api/events");
+          renderEvents(data.events || []);
+        } catch (err) {
+          showAlert("Failed to load host events: " + err.message, "error");
+        }
+      }
+
+      async function launchGame(game) {
+        const mode = el.launchModeSelect.value;
+        try {
+          const res = await apiJson("/api/games/" + encodeURIComponent(game.id) + "/launch", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ mode: mode })
+          });
+          showAlert(res.message || ("Launched " + game.title), "ok");
+          loadStatus();
+          loadEvents();
+        } catch (err) {
+          showAlert("Launch failed: " + err.message, "error");
+        }
+      }
+
+      async function deleteGame(game) {
+        try {
+          await apiJson("/api/games/" + encodeURIComponent(game.id), { method: "DELETE" });
+          showAlert("Removed " + game.title + " from custom games.", "ok");
+          await loadGames();
+          await loadStatus();
+        } catch (err) {
+          showAlert("Could not remove game: " + err.message, "error");
+        }
+      }
+
+      el.copyTicketBtn.addEventListener("click", async function () {
+        const uri = el.ticketUriInput.value;
+        if (!uri || uri.startsWith("Loading")) return;
+        try {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            await navigator.clipboard.writeText(uri);
+          } else {
+            el.ticketUriInput.select();
+            document.execCommand("copy");
+          }
+          el.copyTicketBtn.textContent = "Copied";
+          setTimeout(function () { el.copyTicketBtn.textContent = "Copy URI"; }, 1800);
+        } catch (_) {
+          el.ticketUriInput.select();
+          showAlert("Ticket selected. Press Ctrl+C to copy.", "ok");
+        }
+      });
+
+      el.gameSearchInput.addEventListener("input", renderGames);
+
+      el.rescanGamesBtn.addEventListener("click", async function () {
+        el.rescanGamesBtn.disabled = true;
+        try {
+          const data = await apiJson("/api/games/rescan", { method: "POST" });
+          state.games = data.games || [];
+          renderGames();
+          showAlert("Rescanned library: " + state.games.length + " game(s) found.", "ok");
+          loadStatus();
+        } catch (err) {
+          showAlert("Rescan failed: " + err.message, "error");
+        } finally {
+          el.rescanGamesBtn.disabled = false;
+        }
+      });
+
+      el.addGameForm.addEventListener("submit", async function (ev) {
+        ev.preventDefault();
+        const title = el.addTitle.value.trim();
+        const exe = el.addExe.value.trim();
+        const cover = el.addCover.value.trim();
+        if (!title || !exe) {
+          showAlert("Enter both a game title and executable path.", "error");
+          return;
+        }
+        try {
+          const data = await apiJson("/api/games", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              title: title,
+              exe: exe,
+              cover: cover ? cover : null
+            })
+          });
+          state.games = data.games || [];
+          renderGames();
+          el.addGameForm.reset();
+          closeAddModal();
+          showAlert("Added " + title + " to library.", "ok");
+          loadStatus();
+        } catch (err) {
+          showAlert("Could not add game: " + err.message, "error");
+        }
+      });
+
+      el.settingsForm.addEventListener("submit", async function (ev) {
+        ev.preventDefault();
+        const payload = {
+          host_name: el.setHostName.value.trim(),
+          default_fps: Number(el.setDefaultFps.value),
+          max_bitrate_kbps: Number(el.setMaxBitrate.value),
+          default_mode: el.setDefaultMode.value
+        };
+        try {
+          const res = await apiJson("/api/settings", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload)
+          });
+          showAlert(res.message || "Configuration saved.", "ok");
+          el.qrImage.src = "/api/qr.svg?t=" + Date.now();
+          await loadStatus();
+          await loadEvents();
+        } catch (err) {
+          showAlert("Failed to save settings: " + err.message, "error");
+        }
+      });
+
+      async function runAction(path, label) {
+        try {
+          const res = await apiJson(path, { method: "POST" });
+          showAlert(res.message || label, "ok");
+          await loadStatus();
+          await loadEvents();
+        } catch (err) {
+          showAlert(label + " failed: " + err.message, "error");
+        }
+      }
+
+      el.restoreDisplaysQuickBtn.addEventListener("click", function () {
+        runAction("/api/displays/restore", "Physical monitors restored.");
+      });
+      el.diagRestoreDisplaysBtn.addEventListener("click", function () {
+        runAction("/api/displays/restore", "Physical monitors restored.");
+      });
+      el.diagRescueWindowsBtn.addEventListener("click", function () {
+        runAction("/api/displays/rescue", "Checked off-screen windows.");
+      });
+      el.stopStreamBtn.addEventListener("click", function () {
+        runAction("/api/stream/stop", "Active stream stopped.");
+      });
+      el.diagStopStreamBtn.addEventListener("click", function () {
+        runAction("/api/stream/stop", "Active stream stopped.");
+      });
+
+      el.refreshBtn.addEventListener("click", function () {
+        loadStatus();
+        loadGames();
+        loadEvents();
+      });
+      el.reloadEventsBtn.addEventListener("click", loadEvents);
+
+      loadStatus();
+      loadGames();
+      loadEvents();
+      setInterval(loadStatus, 4000);
+    })();
+  </script>
+</body>
+</html>

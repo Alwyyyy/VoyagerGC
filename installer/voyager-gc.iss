@@ -36,11 +36,11 @@ Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\Voyager GC Host (Start Server)"; Filename: "{cmd}"; Parameters: "/k """"{app}\voyager-gc-host.exe"" serve --wan"""; WorkingDir: "{app}"
+Name: "{group}\Voyager GC Host (Open Dashboard)"; Filename: "{app}\voyager-gc-host.exe"; Parameters: "serve --wan"; WorkingDir: "{app}"
 Name: "{group}\Voyager GC Host (Scan Games & Drivers)"; Filename: "{cmd}"; Parameters: "/k """"{app}\voyager-gc-host.exe"" scan --wan"""; WorkingDir: "{app}"
 Name: "{group}\Voyager GC (Restore Displays)"; Filename: "{app}\voyager-gc-host.exe"; Parameters: "restore-displays"; WorkingDir: "{app}"
 Name: "{group}\{cm:UninstallProgram,Voyager GC}"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\Voyager GC Host"; Filename: "{cmd}"; Parameters: "/k """"{app}\voyager-gc-host.exe"" serve --wan"""; WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{autodesktop}\Voyager GC Host"; Filename: "{app}\voyager-gc-host.exe"; Parameters: "serve --wan"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
-Filename: "{cmd}"; Parameters: "/k """"{app}\voyager-gc-host.exe"" scan --wan"""; WorkingDir: "{app}"; Description: "Run Voyager GC Host audit (GPU, drivers, Steam library)"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\voyager-gc-host.exe"; Parameters: "serve --wan"; WorkingDir: "{app}"; Description: "Launch Voyager GC Host and open Web Dashboard"; Flags: nowait postinstall skipifsilent

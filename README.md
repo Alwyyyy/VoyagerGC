@@ -22,6 +22,7 @@ Optional signed Windows drivers for virtual gamepad and virtual second monitor:
 
 ## What It Does
 
+- **Localhost Web Dashboard & System Tray:** Starting `voyager-gc-host.exe` opens `http://127.0.0.1:48900` automatically with a pairing QR code, game library manager, live stream telemetry, display recovery controls, and a Windows System Tray menu.
 - **Game-first launch:** Auto-scans installed Steam games (plus manual custom games) and hides the desktop behind a splash screen until the game window is ready.
 - **Single-layer encrypted UDP:** Control, H.264 video, audio, and controller input travel over one `ChaCha20-Poly1305` UDP port.
 - **LAN + WAN P2P:** Auto-discovers hosts on local Wi-Fi and uses built-in RFC 5389 STUN + UDP hole-punching (`--wan`) for remote play without a separate VPN.
@@ -45,18 +46,20 @@ Optional signed Windows drivers for virtual gamepad and virtual second monitor:
 
 ### Run the Host on PC
 
-```powershell
-# Check GPU encoder, drivers, displays, Steam library, and WAN STUN
-voyager-gc-host.exe scan --wan
+Double-click `voyager-gc-host.exe` (or run from PowerShell) to start the host, system tray icon, and local Web Dashboard at `http://127.0.0.1:48900`:
 
-# Start the host and print a pairing QR / ticket URI
+```powershell
+# Start the host, WAN STUN discovery, system tray, and localhost Web Dashboard
 voyager-gc-host.exe serve --port 48900 --wan
+
+# Optional: inspect GPU encoder, drivers, displays, Steam library, and WAN STUN
+voyager-gc-host.exe scan --wan
 ```
 
 ### Connect from Android
 
 1. Install `VoyagerGC-*-android-arm64.apk` on your phone.
-2. Open **Voyager GC**, tap **Pair PC Host**, and paste the `voyager://v1/...` ticket from your PC.
+2. Open **Voyager GC**, tap **Scan QR**, and point your camera at the QR code on your PC dashboard (or tap **Paste URI** to enter the `voyager://v1/...` ticket manually).
 3. Pick a game and play.
 
 ---

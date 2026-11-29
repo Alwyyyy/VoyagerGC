@@ -2,9 +2,26 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
-use voyager_protocol::library::GameEntry;
+use voyager_protocol::library::{GameEntry, LaunchMode};
 use voyager_protocol::pairing::PairingTicket;
 use voyager_protocol::DEFAULT_UDP_PORT;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HostStreamSettings {
+    pub default_fps: u32,
+    pub max_bitrate_kbps: u32,
+    pub default_mode: LaunchMode,
+}
+
+impl Default for HostStreamSettings {
+    fn default() -> Self {
+        Self {
+            default_fps: 60,
+            max_bitrate_kbps: 15_000,
+            default_mode: LaunchMode::PrivateMonitorOff,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HostConfig {
@@ -12,6 +29,8 @@ pub struct HostConfig {
     pub udp_port: u16,
     pub pairing_ticket: PairingTicket,
     pub custom_games: Vec<GameEntry>,
+    #[serde(default)]
+    pub stream_settings: HostStreamSettings,
 }
 
 pub fn config_dir() -> PathBuf {
@@ -71,6 +90,7 @@ pub fn load_or_create_config(
         udp_port,
         pairing_ticket: ticket,
         custom_games: Vec::new(),
+        stream_settings: HostStreamSettings::default(),
     };
     save_config(&cfg)?;
     Ok(cfg)

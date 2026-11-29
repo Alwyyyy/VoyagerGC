@@ -7,14 +7,19 @@ mod h264_encoder;
 mod input;
 mod launcher;
 mod scanner;
+mod state;
+mod tray;
+mod web;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
+use std::collections::VecDeque;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tokio::sync::Mutex;
+use tokio::net::TcpListener;
+use tokio::sync::{watch, Mutex};
 use tracing::{info, warn};
 use uuid::Uuid;
 use voyager_protocol::abr::{AbrConfig, AbrController};
@@ -34,7 +39,7 @@ use voyager_transport::session::{detect_local_ipv4, EncryptedUdpEndpoint};
 )]
 struct Cli {
     #[command(subcommand)]
-    command: Commands,
+    command: Option<Commands>,
 }
 
 #[derive(Subcommand)]
@@ -56,15 +61,21 @@ enum Commands {
     },
     /// Emergency utility to re-extend and wake physical monitors
     RestoreDisplays,
-    /// Start the Voyager GC Cloud Host server and display a pairing QR code
+    /// Start the Voyager GC Cloud Host server, Web Dashboard, and System Tray
     Serve {
         #[arg(long, default_value_t = DEFAULT_UDP_PORT)]
         port: u16,
+        /// Localhost TCP port for the Web Dashboard (defaults to 48900)
+        #[arg(long, default_value_t = DEFAULT_UDP_PORT)]
+        web_port: u16,
         #[arg(long)]
         name: Option<String>,
         /// Discover external WAN IP:port via RFC 5389 STUN and embed it into the pairing ticket
         #[arg(long)]
         wan: bool,
+        /// Do not open the localhost dashboard automatically in the browser
+        #[arg(long)]
+        no_browser: bool,
     },
 }
 
@@ -78,7 +89,15 @@ async fn main() -> Result<()> {
         .init();
 
     let cli = Cli::parse();
-    match cli.command {
+    let command = cli.command.unwrap_or(Commands::Serve {
+        port: DEFAULT_UDP_PORT,
+        web_port: DEFAULT_UDP_PORT,
+        name: None,
+        wan: true,
+        no_browser: false,
+    });
+
+    match command {
         Commands::Scan { wan } => cmd_scan(wan).await?,
         Commands::Add { title, exe, cover } => cmd_add(title, exe, cover)?,
         Commands::RestoreDisplays => {
@@ -91,7 +110,13 @@ async fn main() -> Result<()> {
                 LaunchMode::PrivateMonitorOff,
             );
         }
-        Commands::Serve { port, name, wan } => cmd_serve(port, name, wan).await?,
+        Commands::Serve {
+            port,
+            web_port,
+            name,
+            wan,
+            no_browser,
+        } => cmd_serve(port, web_port, name, wan, no_browser).await?,
     }
     Ok(())
 }
@@ -189,7 +214,13 @@ fn cmd_add(title: String, exe: String, cover: Option<String>) -> Result<()> {
     Ok(())
 }
 
-async fn cmd_serve(port: u16, custom_name: Option<String>, enable_wan: bool) -> Result<()> {
+async fn cmd_serve(
+    port: u16,
+    web_port: u16,
+    custom_name: Option<String>,
+    enable_wan: bool,
+    no_browser: bool,
+) -> Result<()> {
     let lan_ip = detect_local_ipv4();
     let mut cfg = config::load_or_create_config(custom_name, port, &lan_ip)?;
     let shared_key = cfg.pairing_ticket.session_key_bytes()?;
@@ -227,51 +258,102 @@ async fn cmd_serve(port: u16, custom_name: Option<String>, enable_wan: bool) -> 
 
     let ticket_uri = cfg.pairing_ticket.encode_uri()?;
     let qr_art = cfg.pairing_ticket.render_terminal_qr()?;
-    let games = Arc::new(Mutex::new(build_combined_library(&cfg.custom_games)));
+    let initial_games = build_combined_library(&cfg.custom_games);
+    let initial_games_count = initial_games.len();
+    let host_name_banner = cfg.host_name.clone();
+
+    let web_listener =
+        match TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), web_port)).await {
+            Ok(l) => l,
+            Err(err) => {
+                warn!(
+                    "Port {} busy for Web Dashboard ({}), binding ephemeral localhost port",
+                    web_port, err
+                );
+                TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0)).await?
+            }
+        };
+    let actual_web_port = web_listener.local_addr()?.port();
+    let dashboard_url = format!("http://127.0.0.1:{actual_web_port}");
+
+    let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+    let state = Arc::new(state::HostRuntimeState {
+        cfg: Mutex::new(cfg),
+        games: Mutex::new(initial_games),
+        encoder,
+        drivers,
+        lan_ip: lan_ip.clone(),
+        udp_port: port,
+        web_port: actual_web_port,
+        wan_summary: Mutex::new(wan_summary.clone()),
+        stream_active: Arc::new(AtomicBool::new(false)),
+        idr_requested: Arc::new(AtomicBool::new(false)),
+        active_guard: Arc::new(Mutex::new(None)),
+        gamepad: Arc::new(Mutex::new(input::VirtualGamepadBridge::new(
+            drivers.vigem_bus_installed,
+        ))),
+        abr: Arc::new(Mutex::new(AbrController::new(AbrConfig::default()))),
+        session: Mutex::new(state::LiveSessionSnapshot::default()),
+        events: Mutex::new(VecDeque::new()),
+        shutdown_tx,
+        persist_config: true,
+    });
+
+    state
+        .push_event(
+            "INFO",
+            format!(
+                "Host started on UDP {}:{} and Web UI {}",
+                lan_ip, port, dashboard_url
+            ),
+        )
+        .await;
+
+    let web_state = Arc::clone(&state);
+    tokio::spawn(async move {
+        if let Err(err) = web::run_web_server(web_listener, web_state).await {
+            warn!("Web dashboard server stopped with error: {}", err);
+        }
+    });
+
+    let _tray_guard = tray::TrayHandle::spawn(dashboard_url.clone(), Arc::clone(&state));
+    if !no_browser {
+        tray::open_dashboard_url(&dashboard_url);
+    }
 
     println!("============================================================");
     println!("  Voyager GC Host: Personal Game Cloud Engine");
     println!("============================================================");
-    println!("Host     : {}", cfg.host_name);
-    println!("LAN UDP  : {}:{} (1-Port Encrypted UDP)", lan_ip, port);
-    println!("WAN P2P  : {}", wan_summary);
-    println!("Encoder  : {}", encoder.as_label());
+    println!("Host      : {}", host_name_banner);
+    println!("Dashboard : {} (Localhost Web UI)", dashboard_url);
+    println!("LAN UDP   : {}:{} (1-Port Encrypted UDP)", lan_ip, port);
+    println!("WAN P2P   : {}", wan_summary);
+    println!("Encoder   : {}", encoder.as_label());
     println!(
-        "Drivers  : ViGEmBus={}, SudoVDA={}",
+        "Drivers   : ViGEmBus={}, SudoVDA={}",
         drivers.vigem_bus_installed, drivers.sudo_vda_installed
     );
-    println!("Games    : {} title(s) ready", games.lock().await.len());
-    println!("\nScan QR Code from Voyager GC Mobile App:\n{qr_art}");
+    println!("Games     : {} title(s) ready", initial_games_count);
+    println!("\nScan QR Code from Voyager GC Mobile App (or open Dashboard):\n{qr_art}");
     println!("Ticket URI:\n{ticket_uri}\n");
-    println!("Press Ctrl+C to stop safely (monitors are protected by RAII Watchdog).");
-
-    let abr = Arc::new(Mutex::new(AbrController::new(AbrConfig::default())));
-    let gamepad = Arc::new(Mutex::new(input::VirtualGamepadBridge::new(
-        drivers.vigem_bus_installed,
-    )));
-    let active_guard: Arc<Mutex<Option<display::DisplayWatchdogGuard>>> =
-        Arc::new(Mutex::new(None));
-    let stream_active = Arc::new(AtomicBool::new(false));
-    let idr_requested = Arc::new(AtomicBool::new(false));
-    let cfg_state = Arc::new(Mutex::new(cfg));
+    println!("Press Ctrl+C or use the Windows System Tray icon to stop safely.");
 
     let ep_loop = Arc::clone(&endpoint);
-    let games_loop = Arc::clone(&games);
-    let abr_loop = Arc::clone(&abr);
-    let gamepad_loop = Arc::clone(&gamepad);
-    let guard_loop = Arc::clone(&active_guard);
-    let stream_flag = Arc::clone(&stream_active);
-    let idr_flag = Arc::clone(&idr_requested);
-    let cfg_loop = Arc::clone(&cfg_state);
+    let state_loop = Arc::clone(&state);
 
     tokio::select! {
         _ = tokio::signal::ctrl_c() => {
-            info!("Shutting down Voyager GC Host cleanly...");
-            stream_active.store(false, Ordering::SeqCst);
-            gamepad.lock().await.disconnect();
-            if let Some(mut g) = active_guard.lock().await.take() {
-                g.restore_now();
+            info!("Shutting down Voyager GC Host cleanly (Ctrl+C)...");
+            state.request_shutdown();
+        }
+        _ = async {
+            while shutdown_rx.changed().await.is_ok() {
+                if *shutdown_rx.borrow() {
+                    break;
+                }
             }
+        } => {
+            info!("Shutting down Voyager GC Host cleanly (Tray request)...");
         }
         res = async move {
             loop {
@@ -288,6 +370,7 @@ async fn cmd_serve(port: u16, custom_name: Option<String>, enable_wan: bool) -> 
                         requested_fps,
                     } => {
                         let negotiated = device.negotiate_stream_target(requested_max_height, requested_fps);
+                        let max_bitrate = state_loop.cfg.lock().await.stream_settings.max_bitrate_kbps;
                         info!(
                             "Client '{}' ({}) connected from {} -> {}x{}@{}fps {:?} ({} kbps, bt_guard={})",
                             client_name,
@@ -300,13 +383,30 @@ async fn cmd_serve(port: u16, custom_name: Option<String>, enable_wan: bool) -> 
                             negotiated.initial_bitrate_kbps,
                             negotiated.bt_coexistence_guard
                         );
-                        *abr_loop.lock().await = AbrController::new(AbrConfig {
+                        *state_loop.abr.lock().await = AbrController::new(AbrConfig {
                             min_bitrate_kbps: 2_000,
-                            max_bitrate_kbps: 20_000,
+                            max_bitrate_kbps: max_bitrate.max(4_000),
                             initial_bitrate_kbps: negotiated.initial_bitrate_kbps,
                             bt_coexistence_guard: negotiated.bt_coexistence_guard,
                         });
-                        let host_name = cfg_loop.lock().await.host_name.clone();
+                        {
+                            let mut sess = state_loop.session.lock().await;
+                            sess.connected_client = Some(client_name.clone());
+                            sess.client_model = Some(device.model_name.clone());
+                            sess.peer_addr = Some(peer.to_string());
+                            sess.codec = Some(format!("{:?}", negotiated.codec));
+                            sess.width = negotiated.width;
+                            sess.height = negotiated.height;
+                            sess.target_fps = negotiated.fps;
+                            sess.bitrate_kbps = negotiated.initial_bitrate_kbps;
+                        }
+                        state_loop
+                            .push_event(
+                                "INFO",
+                                format!("Client '{}' ({}) paired from {}", client_name, device.model_name, peer),
+                            )
+                            .await;
+                        let host_name = state_loop.cfg.lock().await.host_name.clone();
                         ep_loop
                             .send_packet(
                                 &Packet::HandshakeAck {
@@ -319,7 +419,7 @@ async fn cmd_serve(port: u16, custom_name: Option<String>, enable_wan: bool) -> 
                             .await?;
                     }
                     Packet::LibraryRequest => {
-                        let list = games_loop.lock().await.clone();
+                        let list = state_loop.games.lock().await.clone();
                         ep_loop
                             .send_packet(&Packet::LibraryResponse { games: list }, peer)
                             .await?;
@@ -339,23 +439,27 @@ async fn cmd_serve(port: u16, custom_name: Option<String>, enable_wan: bool) -> 
                             app_id: None,
                             launch_target: executable_path,
                             working_dir,
-                            executable_hint: Some(title),
+                            executable_hint: Some(title.clone()),
                             cover_path,
                             profile: GameProfile::default(),
                         };
                         {
-                            let mut c = cfg_loop.lock().await;
+                            let mut c = state_loop.cfg.lock().await;
                             c.custom_games.push(entry.clone());
                             let _ = config::save_config(&c);
                         }
-                        let mut list = games_loop.lock().await;
+                        let mut list = state_loop.games.lock().await;
                         list.push(entry);
+                        state_loop
+                            .push_event("INFO", format!("Added manual game '{title}' from mobile client"))
+                            .await;
                         ep_loop
                             .send_packet(&Packet::LibraryResponse { games: list.clone() }, peer)
                             .await?;
                     }
                     Packet::LaunchGame { game_id, mode } => {
-                        let game_opt = games_loop
+                        let game_opt = state_loop
+                            .games
                             .lock()
                             .await
                             .iter()
@@ -368,7 +472,16 @@ async fn cmd_serve(port: u16, custom_name: Option<String>, enable_wan: bool) -> 
                                 "Launching '{}' in {:?} (audio={:?}, {}Hz)",
                                 game.title, mode, audio_cfg.isolation, audio_cfg.sample_rate_hz
                             );
-                            *guard_loop.lock().await = Some(display::DisplayWatchdogGuard::enter(mode));
+                            *state_loop.active_guard.lock().await =
+                                Some(display::DisplayWatchdogGuard::enter(mode));
+                            state_loop.session.lock().await.active_game_title =
+                                Some(game.title.clone());
+                            state_loop
+                                .push_event(
+                                    "INFO",
+                                    format!("Launching '{}' ({:?}) for {}", game.title, mode, peer),
+                                )
+                                .await;
 
                             let ep_cb = Arc::clone(&ep_loop);
                             if let Err(err) = launcher::launch_game_with_splash(&game, mode, move |st| {
@@ -404,18 +517,28 @@ async fn cmd_serve(port: u16, custom_name: Option<String>, enable_wan: bool) -> 
                             "Starting live stream to {} ({}x{} @ {}fps, codec={:?}, max_frames={})",
                             peer, width, height, fps, codec, max_frames
                         );
-                        stream_flag.store(true, Ordering::SeqCst);
+                        state_loop.stream_active.store(true, Ordering::SeqCst);
+                        {
+                            let mut sess = state_loop.session.lock().await;
+                            sess.width = u32::from(width);
+                            sess.height = u32::from(height);
+                            sess.target_fps = u32::from(fps);
+                            sess.codec = Some(format!("{:?}", codec));
+                            sess.frames_sent = 0;
+                        }
+                        state_loop
+                            .push_event(
+                                "INFO",
+                                format!("Started live video/audio stream to {} ({}x{}@{}fps)", peer, width, height, fps),
+                            )
+                            .await;
                         let ep_stream = Arc::clone(&ep_loop);
-                        let abr_stream = Arc::clone(&abr_loop);
-                        let running = Arc::clone(&stream_flag);
-                        let idr_req = Arc::clone(&idr_flag);
+                        let st_stream = Arc::clone(&state_loop);
 
                         std::thread::spawn(move || {
                             run_live_capture_stream_thread(
                                 ep_stream,
-                                abr_stream,
-                                running,
-                                idr_req,
+                                st_stream,
                                 peer,
                                 width,
                                 height,
@@ -427,26 +550,40 @@ async fn cmd_serve(port: u16, custom_name: Option<String>, enable_wan: bool) -> 
                     }
                     Packet::StopStream => {
                         info!("StopStream received from {}", peer);
-                        stream_flag.store(false, Ordering::SeqCst);
+                        state_loop.stream_active.store(false, Ordering::SeqCst);
+                        state_loop
+                            .push_event("INFO", format!("Stream stopped by client {peer}"))
+                            .await;
                     }
                     Packet::StopSession => {
                         info!("StopSession received from {}", peer);
-                        stream_flag.store(false, Ordering::SeqCst);
-                        gamepad_loop.lock().await.disconnect();
-                        if let Some(mut g) = guard_loop.lock().await.take() {
+                        state_loop.stream_active.store(false, Ordering::SeqCst);
+                        state_loop.gamepad.lock().await.disconnect();
+                        if let Some(mut g) = state_loop.active_guard.lock().await.take() {
                             g.restore_now();
                         }
+                        *state_loop.session.lock().await = state::LiveSessionSnapshot::default();
+                        state_loop
+                            .push_event("INFO", format!("Session ended by client {peer}"))
+                            .await;
                         let _ = ep_loop
                             .send_packet(&Packet::SessionStateUpdate(SessionState::Stopped), peer)
                             .await;
                     }
-                    Packet::GamepadInput { seq, state } => {
-                        gamepad_loop.lock().await.apply_input(seq, state);
+                    Packet::GamepadInput { seq, state: gp_state } => {
+                        state_loop.gamepad.lock().await.apply_input(seq, gp_state);
                     }
                     Packet::TelemetryFeedback(sample) => {
-                        let decision = abr_loop.lock().await.update(sample);
+                        let rtt = sample.rtt_ms;
+                        let decision = state_loop.abr.lock().await.update(sample);
                         if decision.request_idr_keyframe {
-                            idr_flag.store(true, Ordering::SeqCst);
+                            state_loop.idr_requested.store(true, Ordering::SeqCst);
+                        }
+                        {
+                            let mut sess = state_loop.session.lock().await;
+                            sess.bitrate_kbps = decision.target_bitrate_kbps;
+                            sess.fec_percentage = decision.fec_percentage;
+                            sess.rtt_ms = rtt;
                         }
                         ep_loop.send_packet(&Packet::AbrUpdate(decision), peer).await?;
                     }
@@ -472,6 +609,12 @@ async fn cmd_serve(port: u16, custom_name: Option<String>, enable_wan: bool) -> 
         }
     }
 
+    state.stream_active.store(false, Ordering::SeqCst);
+    state.gamepad.lock().await.disconnect();
+    if let Some(mut g) = state.active_guard.lock().await.take() {
+        g.restore_now();
+    }
+
     Ok(())
 }
 
@@ -485,9 +628,7 @@ fn now_micros() -> u64 {
 #[allow(clippy::too_many_arguments)]
 fn run_live_capture_stream_thread(
     endpoint: Arc<EncryptedUdpEndpoint>,
-    abr: Arc<Mutex<AbrController>>,
-    running: Arc<AtomicBool>,
-    idr_req: Arc<AtomicBool>,
+    state: Arc<state::HostRuntimeState>,
     peer: SocketAddr,
     width: u16,
     height: u16,
@@ -517,7 +658,7 @@ fn run_live_capture_stream_thread(
 
     let read_abr = || -> (u32, u8) {
         let fut = async {
-            let guard = abr.lock().await;
+            let guard = state.abr.lock().await;
             (guard.current_bitrate_kbps(), guard.current_fec_percentage())
         };
         if let Some(ref h) = rt_handle {
@@ -528,6 +669,23 @@ fn run_live_capture_stream_thread(
             (7_000, 10)
         }
     };
+
+    let update_frame_counter = |frames: u32, kbps: u32, fec_pct: u8| {
+        let fut = async {
+            let mut sess = state.session.lock().await;
+            sess.frames_sent = u64::from(frames);
+            sess.bitrate_kbps = kbps;
+            sess.fec_percentage = fec_pct;
+        };
+        if let Some(ref h) = rt_handle {
+            h.block_on(fut);
+        } else if let Some(ref rt) = owned_rt {
+            rt.block_on(fut);
+        }
+    };
+
+    let running = Arc::clone(&state.stream_active);
+    let idr_req = Arc::clone(&state.idr_requested);
 
     let target_fps = fps.clamp(15, 60);
     let interval = Duration::from_micros(1_000_000 / u64::from(target_fps));
@@ -681,6 +839,9 @@ fn run_live_capture_stream_thread(
                             break;
                         }
                     }
+                    if sent_video_frames.is_multiple_of(15) {
+                        update_frame_counter(sent_video_frames, kbps, fec_pct);
+                    }
                 }
                 input_idx += 1;
                 produced_h264 = true;
@@ -722,6 +883,9 @@ fn run_live_capture_stream_thread(
                         running.store(false, Ordering::SeqCst);
                         break;
                     }
+                }
+                if sent_video_frames.is_multiple_of(15) {
+                    update_frame_counter(sent_video_frames, kbps, fec_pct);
                 }
             }
         }

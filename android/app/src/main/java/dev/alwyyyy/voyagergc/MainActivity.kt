@@ -28,7 +28,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import org.json.JSONArray
 import org.json.JSONObject
 
-private enum class ConsoleView { LIBRARY, SPLASH_LOADING, IN_GAME }
+private enum class ConsoleView { LIBRARY, SPLASH_LOADING, IN_GAME, QR_SCANNER }
 
 private enum class MobileLaunchMode(val code: Int, val label: String) {
     PRIVATE_MONITOR_OFF(0, "Private (Monitor Off)"),
@@ -139,7 +139,7 @@ private fun VoyagerConsoleRoot(
     var newGameExe by remember { mutableStateOf("") }
 
     var sessionHandle by remember { mutableLongStateOf(0L) }
-    var hostStatus by remember { mutableStateOf("Not paired (Tap Pair PC Host)") }
+    var hostStatus by remember { mutableStateOf("Not paired (Tap Scan QR or Paste URI)") }
     var connectionPath by remember { mutableStateOf("Offline") }
     var negotiatedW by remember { mutableIntStateOf(1280) }
     var negotiatedH by remember { mutableIntStateOf(720) }
@@ -149,17 +149,13 @@ private fun VoyagerConsoleRoot(
     var liveFecPct by remember { mutableIntStateOf(10) }
     var splashStatus by remember { mutableStateOf("Starting game on host...") }
 
-    val games = remember {
-        mutableStateListOf(
-            LibraryGameCard("demo-1", "Resident Evil 3", "Steam / Demo", "steam://rungameid/952060"),
-            LibraryGameCard("demo-2", "DAVE THE DIVER", "Steam / Demo", "steam://rungameid/1868140"),
-            LibraryGameCard("demo-3", "Stardew Valley", "Steam / Demo", "steam://rungameid/413150"),
-        )
-    }
+    val games = remember { mutableStateListOf<LibraryGameCard>() }
 
-    val bg = Color(0xFF0A0E17)
-    val surfaceColor = Color(0xFF141B2D)
-    val accent = Color(0xFF38BDF8)
+    val bg = Color(0xFF0D1014)
+    val surfaceColor = Color(0xFF141920)
+    val borderColor = Color(0xFF26303D)
+    val accent = Color(0xFFF59E0B)
+    val accentInk = Color(0xFF0D1014)
 
     fun connectWithTicket(uri: String) {
         if (!nativeLoaded) {
@@ -281,28 +277,43 @@ private fun VoyagerConsoleRoot(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(bg)
-            .padding(horizontal = 24.dp, vertical = 16.dp),
+            .background(bg),
     ) {
         when (view) {
+            ConsoleView.QR_SCANNER -> {
+                QrScannerOverlay(
+                    onQrScanned = { scannedUri ->
+                        ticketInput = scannedUri
+                        view = ConsoleView.LIBRARY
+                        connectWithTicket(scannedUri)
+                    },
+                    onClose = { view = ConsoleView.LIBRARY },
+                )
+            }
+
             ConsoleView.LIBRARY -> {
-                Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.SpaceBetween) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 24.dp, vertical = 16.dp),
+                    verticalArrangement = Arrangement.SpaceBetween,
+                ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "VOYAGER GC",
                                 color = Color.White,
-                                fontSize = 22.sp,
+                                fontSize = 21.sp,
                                 fontWeight = FontWeight.Bold,
-                                letterSpacing = 2.sp,
+                                letterSpacing = 1.5.sp,
                             )
                             Text(
-                                text = "$hostStatus | Path: $connectionPath | Engine: ${if (nativeLoaded) "Rust ARM64 JNI" else "UI Preview"}",
-                                color = Color(0xFF94A3B8),
+                                text = "$hostStatus | Path: $connectionPath",
+                                color = Color(0xFF98A6B8),
                                 fontSize = 12.sp,
                             )
                         }
@@ -313,16 +324,16 @@ private fun VoyagerConsoleRoot(
                                 Box(
                                     modifier = Modifier
                                         .background(
-                                            if (active) accent.copy(alpha = 0.2f) else surfaceColor,
+                                            if (active) accent.copy(alpha = 0.18f) else surfaceColor,
                                             RoundedCornerShape(8.dp),
                                         )
                                         .border(
                                             1.dp,
-                                            if (active) accent else Color(0xFF23304A),
+                                            if (active) accent else borderColor,
                                             RoundedCornerShape(8.dp),
                                         )
                                         .clickable { selectedMode = mode }
-                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                        .padding(horizontal = 10.dp, vertical = 9.dp),
                                 ) {
                                     Text(
                                         text = mode.label,
@@ -333,57 +344,109 @@ private fun VoyagerConsoleRoot(
                             }
                             Box(
                                 modifier = Modifier
-                                    .background(accent.copy(alpha = 0.2f), RoundedCornerShape(8.dp))
-                                    .border(1.dp, accent, RoundedCornerShape(8.dp))
-                                    .clickable { showPairDialog = true }
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    .background(accent, RoundedCornerShape(8.dp))
+                                    .clickable { view = ConsoleView.QR_SCANNER }
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
                             ) {
-                                Text(text = "Pair PC Host", color = accent, fontSize = 11.sp)
+                                Text(
+                                    text = "Scan QR",
+                                    color = accentInk,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
                             }
                             Box(
                                 modifier = Modifier
                                     .background(surfaceColor, RoundedCornerShape(8.dp))
-                                    .border(1.dp, Color(0xFF334155), RoundedCornerShape(8.dp))
+                                    .border(1.dp, borderColor, RoundedCornerShape(8.dp))
+                                    .clickable { showPairDialog = true }
+                                    .padding(horizontal = 10.dp, vertical = 9.dp),
+                            ) {
+                                Text(text = "Paste URI", color = Color.White, fontSize = 11.sp)
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .background(surfaceColor, RoundedCornerShape(8.dp))
+                                    .border(1.dp, borderColor, RoundedCornerShape(8.dp))
                                     .clickable { showAddDialog = true }
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    .padding(horizontal = 10.dp, vertical = 9.dp),
                             ) {
                                 Text(text = "+ Add Game", color = Color.White, fontSize = 11.sp)
                             }
                         }
                     }
 
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(16.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        items(games) { game ->
-                            Column(
-                                modifier = Modifier
-                                    .width(210.dp)
-                                    .height(155.dp)
-                                    .background(surfaceColor, RoundedCornerShape(14.dp))
-                                    .border(1.dp, Color(0xFF26344F), RoundedCornerShape(14.dp))
-                                    .clickable {
-                                        activeGame = game
-                                        splashStatus = "Starting ${game.title} (${selectedMode.label})..."
-                                        view = ConsoleView.SPLASH_LOADING
-                                        if (nativeLoaded && sessionHandle != 0L) {
-                                            VoyagerBridge.nativeLaunchGame(sessionHandle, game.id, selectedMode.code)
+                    if (games.isEmpty()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(surfaceColor, RoundedCornerShape(12.dp))
+                                .border(1.dp, borderColor, RoundedCornerShape(12.dp))
+                                .padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                text = if (sessionHandle == 0L) "No PC Host Connected" else "No Games Found on Host",
+                                color = Color.White,
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = if (sessionHandle == 0L) {
+                                    "Start Voyager GC Host on your PC, open http://localhost:48900, and tap Scan QR to pair."
+                                } else {
+                                    "Add Steam games or tap + Add Game to register a Windows executable."
+                                },
+                                color = Color(0xFF98A6B8),
+                                fontSize = 13.sp,
+                            )
+                            if (sessionHandle == 0L) {
+                                Button(
+                                    onClick = { view = ConsoleView.QR_SCANNER },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = accent,
+                                        contentColor = accentInk,
+                                    ),
+                                ) {
+                                    Text("Scan PC QR Code", fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    } else {
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(16.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            items(games) { game ->
+                                Column(
+                                    modifier = Modifier
+                                        .width(210.dp)
+                                        .height(155.dp)
+                                        .background(surfaceColor, RoundedCornerShape(12.dp))
+                                        .border(1.dp, borderColor, RoundedCornerShape(12.dp))
+                                        .clickable {
+                                            activeGame = game
+                                            splashStatus = "Starting ${game.title} (${selectedMode.label})..."
+                                            view = ConsoleView.SPLASH_LOADING
+                                            if (nativeLoaded && sessionHandle != 0L) {
+                                                VoyagerBridge.nativeLaunchGame(sessionHandle, game.id, selectedMode.code)
+                                            }
                                         }
+                                        .padding(16.dp),
+                                    verticalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(game.tag, color = accent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                    Column {
+                                        Text(
+                                            game.title,
+                                            color = Color.White,
+                                            fontSize = 17.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                        Text("Tap / Press A to Play", color = Color(0xFF98A6B8), fontSize = 12.sp)
                                     }
-                                    .padding(16.dp),
-                                verticalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text(game.tag, color = accent, fontSize = 11.sp)
-                                Column {
-                                    Text(
-                                        game.title,
-                                        color = Color.White,
-                                        fontSize = 17.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                    )
-                                    Spacer(modifier = Modifier.height(6.dp))
-                                    Text("Tap / Press A to Play", color = Color(0xFF94A3B8), fontSize = 12.sp)
                                 }
                             }
                         }
@@ -395,8 +458,8 @@ private fun VoyagerConsoleRoot(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = "${decoderCaps.modelName} | Safe Cap: ${decoderCaps.maxWidth}x${decoderCaps.maxHeight}@${decoderCaps.maxFpsAt1080p}fps | H.264 HW + XOR-FEC",
-                            color = Color(0xFF64748B),
+                            text = "${decoderCaps.modelName} | Cap: ${decoderCaps.maxWidth}x${decoderCaps.maxHeight}@${decoderCaps.maxFpsAt1080p}fps | H.264 HW + XOR-FEC",
+                            color = Color(0xFF7B899C),
                             fontSize = 11.sp,
                         )
                         if (sessionHandle != 0L) {
@@ -413,7 +476,9 @@ private fun VoyagerConsoleRoot(
 
             ConsoleView.SPLASH_LOADING -> {
                 Column(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(24.dp),
                     verticalArrangement = Arrangement.Center,
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
@@ -426,18 +491,24 @@ private fun VoyagerConsoleRoot(
                     Spacer(modifier = Modifier.height(10.dp))
                     Text(
                         text = splashStatus,
-                        color = Color(0xFF94A3B8),
+                        color = Color(0xFF98A6B8),
                         fontSize = 14.sp,
                     )
                     Spacer(modifier = Modifier.height(20.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Button(onClick = {
-                            view = ConsoleView.IN_GAME
-                            if (nativeLoaded && sessionHandle != 0L) {
-                                VoyagerBridge.nativeStartStream(sessionHandle, negotiatedW, negotiatedH, 30, true)
-                            }
-                        }) {
-                            Text("Open Stream Surface")
+                        Button(
+                            onClick = {
+                                view = ConsoleView.IN_GAME
+                                if (nativeLoaded && sessionHandle != 0L) {
+                                    VoyagerBridge.nativeStartStream(sessionHandle, negotiatedW, negotiatedH, 30, true)
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = accent,
+                                contentColor = accentInk,
+                            ),
+                        ) {
+                            Text("Open Stream Surface", fontWeight = FontWeight.Bold)
                         }
                         OutlinedButton(onClick = { view = ConsoleView.LIBRARY }) {
                             Text("Back to Library")
@@ -474,7 +545,8 @@ private fun VoyagerConsoleRoot(
                         fontSize = 12.sp,
                         modifier = Modifier
                             .align(Alignment.TopStart)
-                            .background(Color(0xAA0A0E17), RoundedCornerShape(6.dp))
+                            .padding(12.dp)
+                            .background(Color(0xCC0D1014), RoundedCornerShape(6.dp))
                             .padding(horizontal = 10.dp, vertical = 6.dp),
                     )
                     OutlinedButton(
@@ -482,7 +554,9 @@ private fun VoyagerConsoleRoot(
                             videoDecoder.stopCodec()
                             view = ConsoleView.LIBRARY
                         },
-                        modifier = Modifier.align(Alignment.TopEnd),
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(12.dp),
                     ) {
                         Text("Exit Session")
                     }
@@ -495,12 +569,23 @@ private fun VoyagerConsoleRoot(
                 onDismissRequest = { showPairDialog = false },
                 title = { Text("Pair with Voyager GC Host") },
                 text = {
-                    OutlinedTextField(
-                        value = ticketInput,
-                        onValueChange = { ticketInput = it },
-                        label = { Text("Paste voyager://v1/... ticket URI") },
-                        maxLines = 4,
-                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedTextField(
+                            value = ticketInput,
+                            onValueChange = { ticketInput = it },
+                            label = { Text("Paste voyager://v1/... ticket URI") },
+                            maxLines = 4,
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                showPairDialog = false
+                                view = ConsoleView.QR_SCANNER
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Or Scan QR Code with Camera")
+                        }
+                    }
                 },
                 confirmButton = {
                     Button(onClick = {

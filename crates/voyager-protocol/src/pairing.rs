@@ -1,6 +1,6 @@
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use ed25519_dalek::SigningKey;
-use qrcode::{render::unicode, QrCode};
+use qrcode::{render::svg, render::unicode, QrCode};
 use rand::rngs::OsRng;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
@@ -98,6 +98,20 @@ impl PairingTicket {
             .build();
         Ok(rendered)
     }
+
+    pub fn render_svg_qr(&self) -> Result<String, PairingError> {
+        let uri = self.encode_uri()?;
+        let code =
+            QrCode::new(uri.as_bytes()).map_err(|e| PairingError::QrRender(e.to_string()))?;
+        let rendered = code
+            .render::<svg::Color>()
+            .min_dimensions(240, 240)
+            .dark_color(svg::Color("#0D1014"))
+            .light_color(svg::Color("#FFFFFF"))
+            .quiet_zone(true)
+            .build();
+        Ok(rendered)
+    }
 }
 
 #[cfg(test)]
@@ -121,5 +135,9 @@ mod tests {
 
         let qr = decoded.render_terminal_qr().expect("render qr");
         assert!(qr.lines().count() > 10);
+
+        let svg_qr = decoded.render_svg_qr().expect("render svg qr");
+        assert!(svg_qr.contains("<svg"));
+        assert!(svg_qr.contains("</svg>"));
     }
 }
