@@ -30,6 +30,8 @@ pub struct PairingTicket {
     pub udp_port: u16,
     #[serde(default)]
     pub wan_endpoint: Option<String>,
+    #[serde(default)]
+    pub tailscale_ip: Option<String>,
     pub relay_url: Option<String>,
 }
 
@@ -53,6 +55,7 @@ impl PairingTicket {
             lan_hint: lan_hint.into(),
             udp_port,
             wan_endpoint: None,
+            tailscale_ip: None,
             relay_url,
         };
         (ticket, session_key)

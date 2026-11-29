@@ -159,6 +159,10 @@ pub extern "system" fn Java_dev_alwyyyy_voyagergc_VoyagerBridge_nativeStartSessi
                 .wan_endpoint
                 .as_deref()
                 .and_then(|s| s.parse().ok());
+            let tailscale_addr: Option<std::net::SocketAddr> = ticket
+                .tailscale_ip
+                .as_deref()
+                .and_then(|ip| format!("{ip}:{}", ticket.udp_port).parse().ok());
 
             let hello = Packet::HandshakeHello {
                 client_name: name_str,
@@ -171,9 +175,13 @@ pub extern "system" fn Java_dev_alwyyyy_voyagergc_VoyagerBridge_nativeStartSessi
                 endpoint: &EncryptedUdpEndpoint,
                 hello: &Packet,
                 lan_addr: Option<std::net::SocketAddr>,
+                tailscale_addr: Option<std::net::SocketAddr>,
                 wan_addr: Option<std::net::SocketAddr>,
             ) {
                 if let Some(a) = lan_addr {
+                    let _ = endpoint.send_packet(hello, a).await;
+                }
+                if let Some(a) = tailscale_addr {
                     let _ = endpoint.send_packet(hello, a).await;
                 }
                 if let Some(a) = wan_addr {
@@ -208,7 +216,7 @@ pub extern "system" fn Java_dev_alwyyyy_voyagergc_VoyagerBridge_nativeStartSessi
                 .await
                 .or(lan_addr);
 
-                send_race_hello(&endpoint, &hello, fresh_lan, wan_addr).await;
+                send_race_hello(&endpoint, &hello, fresh_lan, tailscale_addr, wan_addr).await;
 
                 let attempt_deadline = tokio::time::Instant::now() + Duration::from_millis(2500);
                 while run_bg.load(Ordering::SeqCst) {
@@ -225,17 +233,21 @@ pub extern "system" fn Java_dev_alwyyyy_voyagergc_VoyagerBridge_nativeStartSessi
                             match res {
                                 Ok(Ok((Packet::HandshakeAck { host_name, negotiated, encoder_backend }, peer))) => {
                                     host_addr = Some(peer);
-                                    let path = if Some(peer) == wan_addr && Some(peer) != fresh_lan {
-                                        ConnectionPath::WanP2p
+                                    let path_label = if Some(peer) == tailscale_addr {
+                                        "Tailscale VPN"
+                                    } else if Some(peer) == wan_addr && Some(peer) != fresh_lan {
+                                        let _ = ConnectionPath::WanP2p;
+                                        "WAN P2P"
                                     } else {
-                                        ConnectionPath::LanDirect
+                                        let _ = ConnectionPath::LanDirect;
+                                        "LAN Direct"
                                     };
                                     notify_connected(
                                         &jvm,
                                         &cb_ref,
                                         &host_name,
                                         &encoder_backend,
-                                        if path == ConnectionPath::WanP2p { "WAN P2P" } else { "LAN Direct" },
+                                        path_label,
                                         negotiated.width as i32,
                                         negotiated.height as i32,
                                         negotiated.fps as i32,
@@ -252,16 +264,33 @@ pub extern "system" fn Java_dev_alwyyyy_voyagergc_VoyagerBridge_nativeStartSessi
 
                 if host_addr.is_none() && run_bg.load(Ordering::SeqCst) {
                     if let Some(ref relay_url) = ticket.relay_url {
-                        notify_string(&jvm, &cb_ref, "onStatusNote", "Connecting via Cloud Relay...");
+                        notify_string(&jvm, &cb_ref, "onStatusNote", "Connecting via Cloud Relay + P2P punch...");
+                        let client_wan_hint = endpoint
+                            .discover_wan_endpoint(Duration::from_millis(900))
+                            .await
+                            .map(|w| w.mapped_addr.to_string());
                         let relay_cipher = Arc::new(SessionCipher::new(shared_key, PeerRole::Client));
                         if let Ok(mut conn) = ClientRelayConn::connect(
                             relay_url,
                             &ticket.host_public_key_b64,
-                            None,
+                            client_wan_hint,
                             relay_cipher,
                         )
                         .await
                         {
+                            // Fire simultaneous UDP NAT punch + HandshakeHello toward PC WAN
+                            // so if hole-punching succeeds, the session upgrades to Direct UDP.
+                            if let Some(w) = wan_addr {
+                                let ep_p = Arc::clone(&endpoint);
+                                let hello_p = hello.clone();
+                                tokio::spawn(async move {
+                                    for i in 0..4u64 {
+                                        let _ = ep_p.send_nat_punch(w, 0x564F_5947 + i).await;
+                                        let _ = ep_p.send_packet(&hello_p, w).await;
+                                        tokio::time::sleep(Duration::from_millis(120)).await;
+                                    }
+                                });
+                            }
                             if conn.send_packet(&hello).await.is_ok() {
                                 let relay_deadline =
                                     tokio::time::Instant::now() + Duration::from_secs(5);
@@ -344,7 +373,7 @@ pub extern "system" fn Java_dev_alwyyyy_voyagergc_VoyagerBridge_nativeStartSessi
                             )
                             .await
                             .or(lan_addr);
-                            send_race_hello(&endpoint, &hello, refreshed_lan, wan_addr).await;
+                            send_race_hello(&endpoint, &hello, refreshed_lan, tailscale_addr, wan_addr).await;
                             if let Some(ref conn) = relay_conn {
                                 let _ = conn.send_packet(&hello).await;
                             }
@@ -426,8 +455,13 @@ pub extern "system" fn Java_dev_alwyyyy_voyagergc_VoyagerBridge_nativeStartSessi
                         Packet::HandshakeAck { host_name, negotiated, encoder_backend } => {
                             let path_str = if let Some(from) = from_udp {
                                 udp_peer = Some(from);
-                                let is_wan = Some(from) == wan_addr && Some(from) != lan_addr;
-                                if is_wan { "WAN P2P" } else { "LAN Direct" }
+                                if Some(from) == tailscale_addr {
+                                    "Tailscale VPN"
+                                } else if Some(from) == wan_addr && Some(from) != lan_addr {
+                                    "WAN P2P"
+                                } else {
+                                    "LAN Direct"
+                                }
                             } else {
                                 "Cloud Relay"
                             };

@@ -102,6 +102,19 @@ pub fn detect_local_ipv4() -> String {
     "127.0.0.1".into()
 }
 
+/// Detects the local Tailscale IPv4 address (100.64.0.0/10) if Tailscale is connected.
+pub fn detect_tailscale_ipv4() -> Option<String> {
+    let sock = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    sock.connect("100.100.100.100:80").ok()?;
+    if let std::net::IpAddr::V4(v4) = sock.local_addr().ok()?.ip() {
+        let o = v4.octets();
+        if o[0] == 100 && (o[1] & 0xC0) == 64 {
+            return Some(v4.to_string());
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

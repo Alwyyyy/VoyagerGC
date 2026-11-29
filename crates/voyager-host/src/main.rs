@@ -32,7 +32,7 @@ use voyager_protocol::DEFAULT_UDP_PORT;
 use voyager_transport::crypto::{PeerRole, SessionCipher};
 use voyager_transport::lan_beacon::{run_lan_beacon, LanBeaconPayload};
 use voyager_transport::relay::{spawn_host_relay_loop, HostRelayEvent, RelaySendHandle};
-use voyager_transport::session::{detect_local_ipv4, EncryptedUdpEndpoint};
+use voyager_transport::session::{detect_local_ipv4, detect_tailscale_ipv4, EncryptedUdpEndpoint};
 
 #[derive(Parser)]
 #[command(
@@ -103,7 +103,10 @@ async fn run_host(
         };
 
     let lan_ip = detect_local_ipv4();
+    let tailscale_ip = detect_tailscale_ipv4();
     let mut cfg = config::load_or_create_config(custom_name, port, &lan_ip)?;
+    cfg.pairing_ticket.tailscale_ip = tailscale_ip.clone();
+    let _ = config::save_config(&cfg);
     let shared_key = cfg.pairing_ticket.session_key_bytes()?;
     let encoder = capture::detect_hardware_encoder();
     let drivers = capture::detect_installed_drivers();
@@ -137,17 +140,27 @@ async fn run_host(
             } else {
                 ", STUN keepalive active".into()
             };
+            let ts_tag = match tailscale_ip {
+                Some(ref ip) => format!(", Tailscale {ip}"),
+                None => String::new(),
+            };
             format!(
-                "{mapped} (via {}, {:.1} ms{upnp_tag})",
+                "{mapped} (via {}, {:.1} ms{upnp_tag}{ts_tag})",
                 wan.stun_server, wan.rtt_ms
             )
         } else {
             cfg.pairing_ticket.wan_endpoint = None;
-            "unavailable (LAN only)".into()
+            match tailscale_ip {
+                Some(ref ip) => format!("Tailscale {ip} (WAN STUN unavailable)"),
+                None => "unavailable (LAN only)".into(),
+            }
         }
     } else {
         cfg.pairing_ticket.wan_endpoint = None;
-        "disabled (LAN only)".into()
+        match tailscale_ip {
+            Some(ref ip) => format!("Tailscale {ip} (WAN STUN disabled)"),
+            None => "disabled (LAN only)".into(),
+        }
     };
 
     // Keep router NAT pinhole & UPnP lease alive continuously so mobile data can connect anytime.
@@ -304,8 +317,14 @@ async fn run_host(
                             }
                             HostRelayEvent::ClientWanHint(addr_str) => {
                                 if let Ok(addr) = addr_str.parse::<SocketAddr>() {
-                                    info!("Relay signaled client WAN hint {}, firing UDP NAT punch", addr);
-                                    let _ = ep_loop.send_nat_punch(addr, 0x564F_5947).await;
+                                    info!("Relay signaled client WAN hint {}, firing UDP NAT punch burst", addr);
+                                    let ep_punch = Arc::clone(&ep_loop);
+                                    tokio::spawn(async move {
+                                        for i in 0..4u64 {
+                                            let _ = ep_punch.send_nat_punch(addr, 0x564F_5947 + i).await;
+                                            tokio::time::sleep(Duration::from_millis(120)).await;
+                                        }
+                                    });
                                 }
                                 continue;
                             }
