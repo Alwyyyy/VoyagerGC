@@ -181,38 +181,66 @@ pub extern "system" fn Java_dev_alwyyyy_voyagergc_VoyagerBridge_nativeStartSessi
                 }
             }
 
-            send_race_hello(&endpoint, &hello, lan_addr, wan_addr).await;
-
             let mut host_addr = None;
-            let mut path = ConnectionPath::LanDirect;
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(6);
-            while let Some(rem) = deadline.checked_duration_since(tokio::time::Instant::now()) {
-                match tokio::time::timeout(rem, endpoint.recv_packet()).await {
-                    Ok(Ok((Packet::HandshakeAck { host_name, negotiated, encoder_backend }, peer))) => {
-                        host_addr = Some(peer);
-                        if Some(peer) == wan_addr && Some(peer) != lan_addr {
-                            path = ConnectionPath::WanP2p;
-                        }
-                        notify_connected(
-                            &jvm,
-                            &cb_ref,
-                            &host_name,
-                            &encoder_backend,
-                            if path == ConnectionPath::WanP2p { "WAN P2P" } else { "LAN Direct" },
-                            negotiated.width as i32,
-                            negotiated.height as i32,
-                            negotiated.fps as i32,
-                        );
-                        let _ = endpoint.send_packet(&Packet::LibraryRequest, peer).await;
+
+            // Persistent auto-connect loop: keeps racing LAN beacon + LAN hint + WAN STUN
+            // until the PC answers, so switching between Wi-Fi and mobile data never needs re-pairing.
+            while run_bg.load(Ordering::SeqCst) && host_addr.is_none() {
+                let fresh_lan = discover_lan_host(
+                    &ticket.host_public_key_b64,
+                    Duration::from_millis(350),
+                )
+                .await
+                .or(lan_addr);
+
+                send_race_hello(&endpoint, &hello, fresh_lan, wan_addr).await;
+
+                let attempt_deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+                while run_bg.load(Ordering::SeqCst) {
+                    let Some(rem) = attempt_deadline.checked_duration_since(tokio::time::Instant::now()) else {
                         break;
+                    };
+                    tokio::select! {
+                        cmd = rx.recv() => {
+                            if matches!(cmd, Some(ClientCommand::Stop) | None) {
+                                return;
+                            }
+                        }
+                        res = tokio::time::timeout(rem, endpoint.recv_packet()) => {
+                            match res {
+                                Ok(Ok((Packet::HandshakeAck { host_name, negotiated, encoder_backend }, peer))) => {
+                                    host_addr = Some(peer);
+                                    let path = if Some(peer) == wan_addr && Some(peer) != fresh_lan {
+                                        ConnectionPath::WanP2p
+                                    } else {
+                                        ConnectionPath::LanDirect
+                                    };
+                                    notify_connected(
+                                        &jvm,
+                                        &cb_ref,
+                                        &host_name,
+                                        &encoder_backend,
+                                        if path == ConnectionPath::WanP2p { "WAN P2P" } else { "LAN Direct" },
+                                        negotiated.width as i32,
+                                        negotiated.height as i32,
+                                        negotiated.fps as i32,
+                                    );
+                                    let _ = endpoint.send_packet(&Packet::LibraryRequest, peer).await;
+                                    break;
+                                }
+                                Ok(Ok((Packet::NatPunch { .. }, _))) => continue,
+                                _ => break,
+                            }
+                        }
                     }
-                    Ok(Ok((Packet::NatPunch { .. }, _))) => continue,
-                    _ => break,
+                }
+
+                if host_addr.is_none() && run_bg.load(Ordering::SeqCst) {
+                    notify_string(&jvm, &cb_ref, "onStatusNote", "Searching for PC (LAN + WAN)...");
                 }
             }
 
             let Some(mut peer) = host_addr else {
-                notify_error(&jvm, &cb_ref, "Host unreachable over LAN and WAN STUN");
                 return;
             };
 
