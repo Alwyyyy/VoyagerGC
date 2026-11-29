@@ -327,6 +327,11 @@ async fn handle_get_status(state: &HostRuntimeState) -> HttpResponse {
     let games_count = state.games.lock().await.len();
     let session = state.session.lock().await.clone();
     let disp = display::capture_display_snapshot();
+    let drivers = if state.persist_config {
+        crate::capture::detect_installed_drivers()
+    } else {
+        state.drivers
+    };
 
     let payload = StatusResponse {
         host_name: cfg.host_name,
@@ -337,8 +342,8 @@ async fn handle_get_status(state: &HostRuntimeState) -> HttpResponse {
         ticket_uri,
         encoder: state.encoder.as_label().to_string(),
         drivers: DriversJson {
-            vigem_bus_installed: state.drivers.vigem_bus_installed,
-            sudo_vda_installed: state.drivers.sudo_vda_installed,
+            vigem_bus_installed: drivers.vigem_bus_installed,
+            sudo_vda_installed: drivers.sudo_vda_installed,
         },
         displays: DisplaysJson {
             monitor_count: disp.monitor_count,

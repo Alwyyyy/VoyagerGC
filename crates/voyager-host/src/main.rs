@@ -334,6 +334,21 @@ async fn cmd_serve(
         "Drivers   : ViGEmBus={}, SudoVDA={}",
         drivers.vigem_bus_installed, drivers.sudo_vda_installed
     );
+    if !drivers.vigem_bus_installed || !drivers.sudo_vda_installed {
+        println!();
+        println!("[SETUP NOTICE] Recommended Windows drivers missing:");
+        if !drivers.vigem_bus_installed {
+            println!("  - ViGEmBus (Virtual Xbox Gamepad): https://github.com/nefarius/ViGEmBus/releases");
+            println!("    Without ViGEmBus, controller / touch gamepad input from your phone will not work.");
+        }
+        if !drivers.sudo_vda_installed {
+            println!(
+                "  - SudoVDA (Virtual Display): https://github.com/ClassicOldSong/Apollo/releases"
+            );
+            println!("    Optional: needed for Private (Monitor Off) & Ghost modes. Desktop Mirror still works.");
+        }
+        println!();
+    }
     println!("Games     : {} title(s) ready", initial_games_count);
     println!("\nScan QR Code from Voyager GC Mobile App (or open Dashboard):\n{qr_art}");
     println!("Ticket URI:\n{ticket_uri}\n");

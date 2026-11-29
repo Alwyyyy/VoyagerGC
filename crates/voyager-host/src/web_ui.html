@@ -394,6 +394,65 @@
       background: var(--ok-soft);
     }
 
+    .setup-notice {
+      display: none;
+      margin-bottom: 20px;
+      padding: 18px 20px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--warn);
+      background: var(--warn-soft);
+    }
+
+    .setup-notice.visible {
+      display: block;
+    }
+
+    .setup-notice-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 10px;
+    }
+
+    .setup-notice-head h2 {
+      margin: 0;
+      font-size: 16px;
+      font-weight: 700;
+    }
+
+    .setup-items {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      margin-top: 10px;
+    }
+
+    .setup-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      padding: 12px 14px;
+      border-radius: var(--radius-sm);
+      background: var(--surface);
+      border: 1px solid var(--border);
+    }
+
+    .setup-item-info strong {
+      display: block;
+      font-size: 14px;
+      margin-bottom: 2px;
+    }
+
+    .setup-item-info span {
+      display: block;
+      font-size: 13px;
+      color: var(--ink-muted);
+    }
+
     .overview-grid {
       display: grid;
       grid-template-columns: minmax(300px, 400px) minmax(0, 1fr);
@@ -982,6 +1041,41 @@
 
         <section id="view-overview" class="view-panel active" aria-labelledby="overviewHeading">
           <h2 id="overviewHeading" class="sr-only">Overview and Device Pairing</h2>
+          <div id="driverSetupNotice" class="setup-notice" role="region" aria-label="Driver setup checklist">
+            <div class="setup-notice-head">
+              <div>
+                <h2>Driver Setup Required for Full Features</h2>
+                <p class="panel-desc" style="color:var(--ink);">Install the missing Windows driver(s) below so controller input and virtual display modes work properly.</p>
+              </div>
+              <button id="recheckDriversBtn" type="button" class="btn">Re-check Drivers</button>
+            </div>
+            <div class="setup-items">
+              <div id="setupVigemRow" class="setup-item" style="display:none;">
+                <div class="setup-item-info">
+                  <strong>ViGEmBus Driver (Missing)</strong>
+                  <span>Required for Bluetooth controllers and the Android Touch Gamepad to work in PC games.</span>
+                </div>
+                <a
+                  href="https://github.com/nefarius/ViGEmBus/releases"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="btn btn-primary"
+                >Download ViGEmBus</a>
+              </div>
+              <div id="setupSudoRow" class="setup-item" style="display:none;">
+                <div class="setup-item-info">
+                  <strong>SudoVDA Virtual Display (Optional / Missing)</strong>
+                  <span>Needed for Private (Monitor Off) and Ghost (Second Screen) modes. Desktop Mirror works without it.</span>
+                </div>
+                <a
+                  href="https://github.com/ClassicOldSong/Apollo/releases"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="btn"
+                >Download SudoVDA</a>
+              </div>
+            </div>
+          </div>
           <div class="overview-grid">
             <article class="panel">
               <div class="panel-head">
@@ -1352,7 +1446,11 @@
         diagRestoreDisplaysBtn: document.getElementById("diagRestoreDisplaysBtn"),
         diagRescueWindowsBtn: document.getElementById("diagRescueWindowsBtn"),
         diagStopStreamBtn: document.getElementById("diagStopStreamBtn"),
-        reloadEventsBtn: document.getElementById("reloadEventsBtn")
+        reloadEventsBtn: document.getElementById("reloadEventsBtn"),
+        driverSetupNotice: document.getElementById("driverSetupNotice"),
+        setupVigemRow: document.getElementById("setupVigemRow"),
+        setupSudoRow: document.getElementById("setupSudoRow"),
+        recheckDriversBtn: document.getElementById("recheckDriversBtn")
       };
 
       const viewTitles = {
@@ -1501,6 +1599,12 @@
 
         el.kvSudoVda.textContent = "";
         el.kvSudoVda.appendChild(statusBadge(data.drivers.sudo_vda_installed, "Ready", "Optional / Missing"));
+
+        const needVigem = !data.drivers.vigem_bus_installed;
+        const needSudo = !data.drivers.sudo_vda_installed;
+        el.setupVigemRow.style.display = needVigem ? "flex" : "none";
+        el.setupSudoRow.style.display = needSudo ? "flex" : "none";
+        el.driverSetupNotice.classList.toggle("visible", needVigem || needSudo);
 
         el.kvDisplays.textContent =
           data.displays.monitor_count + " monitor(s), " +
@@ -1837,6 +1941,19 @@
         loadEvents();
       });
       el.reloadEventsBtn.addEventListener("click", loadEvents);
+      el.recheckDriversBtn.addEventListener("click", async function () {
+        el.recheckDriversBtn.disabled = true;
+        try {
+          await loadStatus();
+          if (state.status && state.status.drivers.vigem_bus_installed && state.status.drivers.sudo_vda_installed) {
+            showAlert("All recommended drivers are installed and ready.", "ok");
+          } else {
+            showAlert("Driver check updated.", "ok");
+          }
+        } finally {
+          el.recheckDriversBtn.disabled = false;
+        }
+      });
 
       loadStatus();
       loadGames();
