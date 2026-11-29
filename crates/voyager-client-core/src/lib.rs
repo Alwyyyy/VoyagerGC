@@ -1,6 +1,7 @@
 pub mod decoder;
 #[cfg(target_os = "android")]
 pub mod jni_android;
+pub mod player;
 
 use anyhow::{anyhow, Result};
 use decoder::{FramePacer, FramePacingPolicy};
@@ -17,7 +18,7 @@ use voyager_protocol::packet::{Packet, SessionState};
 use voyager_protocol::pairing::PairingTicket;
 use voyager_transport::crypto::PeerRole;
 use voyager_transport::lan_beacon::discover_lan_host;
-use voyager_transport::session::EncryptedUdpEndpoint;
+use voyager_transport::session::{EncryptedUdpEndpoint, MAX_UDP_DATAGRAM};
 use voyager_transport::wan::ConnectionPath;
 
 #[derive(Debug, Clone)]
@@ -66,6 +67,11 @@ impl VoyagerClient {
                 .parse()
                 .ok(),
         };
+        let vpn_candidate = ticket.tailscale_ip.as_ref().and_then(|ip| {
+            format!("{}:{}", ip, ticket.udp_port)
+                .parse::<SocketAddr>()
+                .ok()
+        });
         let wan_candidate: Option<SocketAddr> = ticket
             .wan_endpoint
             .as_deref()
@@ -91,21 +97,37 @@ impl VoyagerClient {
             let _ = endpoint.send_packet(&hello, wan_addr).await;
         }
 
+        let mut vpn_retry = vpn_candidate.filter(|addr| Some(*addr) != lan_candidate);
         let deadline = Instant::now() + Duration::from_secs(5);
         while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
-            let (pkt, peer) = tokio::time::timeout(remaining, endpoint.recv_packet()).await??;
+            let wait = if vpn_retry.is_some() {
+                remaining.min(Duration::from_millis(300))
+            } else {
+                remaining
+            };
+            let (pkt, peer) = match tokio::time::timeout(wait, endpoint.recv_packet()).await {
+                Ok(result) => result?,
+                Err(_) => {
+                    if let Some(addr) = vpn_retry.take() {
+                        endpoint.send_packet(&hello, addr).await?;
+                        continue;
+                    }
+                    break;
+                }
+            };
             match pkt {
                 Packet::HandshakeAck {
                     host_name,
                     negotiated,
                     encoder_backend,
                 } => {
-                    let connection_path =
-                        if Some(peer) == wan_candidate && Some(peer) != lan_candidate {
-                            ConnectionPath::WanP2p
-                        } else {
-                            ConnectionPath::LanDirect
-                        };
+                    let connection_path = if Some(peer) == vpn_candidate {
+                        ConnectionPath::Tailscale
+                    } else if Some(peer) == wan_candidate && Some(peer) != lan_candidate {
+                        ConnectionPath::WanP2p
+                    } else {
+                        ConnectionPath::LanDirect
+                    };
                     return Ok(Self {
                         endpoint,
                         host_addr: peer,
@@ -202,6 +224,9 @@ impl VoyagerClient {
         let mut decoded_audio_samples = 0usize;
         let mut total_bytes = 0usize;
         let mut total_latency_ms = 0.0f64;
+        let mut recv_buffer = Box::new([0u8; MAX_UDP_DATAGRAM]);
+        let mut first_frame_at = None;
+        let mut last_frame_at = started;
 
         let deadline = started + Duration::from_secs(15);
         while frames_received < max_frames {
@@ -210,7 +235,7 @@ impl VoyagerClient {
             };
             let recv = tokio::time::timeout(
                 remaining.min(Duration::from_secs(3)),
-                self.endpoint.recv_packet(),
+                self.endpoint.recv_packet_with_buffer(&mut recv_buffer),
             )
             .await;
             let Ok(Ok((packet, _))) = recv else {
@@ -225,6 +250,8 @@ impl VoyagerClient {
                     if let Some(frame) = reassembler.push_shard(shard) {
                         if pacer.should_render(frame.frame_id, 0) {
                             observed_codec = frame.codec;
+                            last_frame_at = Instant::now();
+                            first_frame_at.get_or_insert(last_frame_at);
                             frames_received += 1;
                             total_bytes += frame.data.len();
                             if frame.is_keyframe {
@@ -258,14 +285,24 @@ impl VoyagerClient {
             .send_packet(&Packet::StopStream, self.host_addr)
             .await;
 
-        let elapsed_secs = started.elapsed().as_secs_f32().max(0.001);
-        let effective_fps = (frames_received as f32) / elapsed_secs;
+        let elapsed_secs = first_frame_at
+            .map(|first| (last_frame_at - first).as_secs_f32())
+            .unwrap_or(0.0);
+        let effective_fps = if elapsed_secs > 0.0 {
+            frames_received.saturating_sub(1) as f32 / elapsed_secs
+        } else {
+            0.0
+        };
         let avg_frame_kb = if frames_received > 0 {
             (total_bytes as f32 / frames_received as f32) / 1024.0
         } else {
             0.0
         };
-        let throughput_mbps = ((total_bytes as f32 * 8.0) / elapsed_secs) / 1_000_000.0;
+        let throughput_mbps = if elapsed_secs > 0.0 {
+            (total_bytes as f32 * 8.0) / elapsed_secs / 1_000_000.0
+        } else {
+            0.0
+        };
         let avg_frame_latency_ms = if frames_received > 0 {
             (total_latency_ms / f64::from(frames_received)) as f32
         } else {

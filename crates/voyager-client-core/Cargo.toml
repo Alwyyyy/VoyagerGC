@@ -16,6 +16,8 @@ name = "voyager-gc-client"
 path = "src/main.rs"
 
 [dependencies]
+futures-util.workspace = true
+tokio-tungstenite.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 serde.workspace = true

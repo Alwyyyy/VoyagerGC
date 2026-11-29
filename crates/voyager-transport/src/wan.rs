@@ -21,6 +21,7 @@ pub const DEFAULT_STUN_SERVERS: &[&str] = &[
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConnectionPath {
+    Tailscale,
     LanDirect,
     WanP2p,
 }

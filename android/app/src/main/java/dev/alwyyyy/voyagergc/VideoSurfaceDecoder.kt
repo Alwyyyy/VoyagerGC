@@ -6,210 +6,267 @@ import android.media.MediaCodec
 import android.media.MediaFormat
 import android.os.Build
 import android.os.Handler
-import android.os.Looper
+import android.os.HandlerThread
 import android.view.Choreographer
 import android.view.Surface
 import kotlin.math.max
 import kotlin.math.roundToInt
 
-/**
- * Hardware-accelerated video decoder with built-in Auto-Hz VSync Frame Pacer.
- *
- * Uses Android Surface.setFrameRate() (API 30+) to align panel refresh rate with the stream,
- * and a Choreographer VSync latest-frame-wins scheduler to eliminate Wi-Fi jitter micro-stutter
- * while keeping input latency at a single frame.
- */
+/** Decodes on a dedicated MediaCodec callback thread with a bounded input queue. */
 class VideoSurfaceDecoder {
-    private val lock = Any()
-    private val mainHandler = Handler(Looper.getMainLooper())
+    private data class Frame(
+        val data: ByteArray,
+        val width: Int,
+        val height: Int,
+        val codecId: Int,
+        val isKeyframe: Boolean,
+        val receivedUs: Long = System.nanoTime() / 1_000,
+    )
+
+    private val thread = HandlerThread("VoyagerVideoDecoder").apply { start() }
+    private val handler = Handler(thread.looper)
+    private val queueLock = Any()
+    private val frames = ArrayDeque<Frame>()
+    private var inputWorkPosted = false
+    private var awaitingKeyframe = true
+    private var closed = false
 
     private var surface: Surface? = null
     private var codec: MediaCodec? = null
     private var configuredWidth = 0
     private var configuredHeight = 0
     private var configuredMime = ""
-    private var frameTimestampUs = 0L
+    private val inputBuffers = ArrayDeque<Int>()
+    private var pendingOutputIndex = -1
+    private var renderPosted = false
+    private var targetFps = 60
+    private var displayRefreshHz = 60f
+    private var vsyncPacingEnabled = false
 
     @Volatile
-    private var targetFps: Int = 60
+    private var droppedStaleFrames = 0L
 
-    @Volatile
-    private var displayRefreshHz: Float = 60f
-
-    @Volatile
-    private var vsyncPacingEnabled: Boolean = false
-
-    private var pendingOutputIndex: Int = -1
-    private var choreographerActive: Boolean = false
-    private var droppedStaleFrames: Long = 0L
-
-    private val vsyncCallback = object : Choreographer.FrameCallback {
-        override fun doFrame(frameTimeNanos: Long) {
-            var keepRunning = false
-            synchronized(lock) {
-                if (!choreographerActive || surface == null) {
-                    choreographerActive = false
-                    return
-                }
-                val active = codec
-                if (active != null && vsyncPacingEnabled) {
-                    drainLatestOutputLocked(active)
-                    val outIdx = pendingOutputIndex
-                    if (outIdx >= 0) {
-                        pendingOutputIndex = -1
-                        try {
-                            active.releaseOutputBuffer(outIdx, frameTimeNanos)
-                        } catch (_: Throwable) {
-                            stopCodecLocked()
-                        }
-                    }
-                }
-                keepRunning = choreographerActive && surface != null && vsyncPacingEnabled
-            }
-            if (keepRunning) {
-                Choreographer.getInstance().postFrameCallback(this)
-            }
-        }
+    private val vsyncCallback = Choreographer.FrameCallback { frameTimeNanos ->
+        renderPosted = false
+        renderPending(frameTimeNanos)
+    }
+    private val immediateRender = Runnable {
+        renderPosted = false
+        renderPending(null)
     }
 
     fun setTargetFrameRate(fps: Int, panelHz: Float) {
-        val safeFps = fps.coerceIn(15, 120)
-        val safeHz = panelHz.coerceIn(30f, 240f)
-        synchronized(lock) {
-            targetFps = safeFps
-            displayRefreshHz = safeHz
-            surface?.let { applySurfaceFrameRate(it, safeFps.toFloat()) }
+        handler.post {
+            targetFps = fps.coerceIn(15, 120)
+            displayRefreshHz = panelHz.coerceIn(30f, 240f)
+            surface?.let { applySurfaceFrameRate(it, targetFps.toFloat()) }
         }
     }
 
     fun setVsyncPacingEnabled(enabled: Boolean) {
-        synchronized(lock) {
-            if (vsyncPacingEnabled == enabled) return
-            vsyncPacingEnabled = enabled
-            if (!enabled && pendingOutputIndex >= 0) {
-                val active = codec
-                val idx = pendingOutputIndex
-                pendingOutputIndex = -1
-                if (active != null) {
-                    try {
-                        active.releaseOutputBuffer(idx, true)
-                    } catch (_: Throwable) {
-                    }
-                }
-            }
-            if (enabled && surface != null) {
-                startChoreographerLocked()
-            } else {
-                choreographerActive = false
+        handler.post {
+            if (vsyncPacingEnabled != enabled) {
+                cancelRender()
+                vsyncPacingEnabled = enabled
+                scheduleRender()
             }
         }
     }
 
-    fun droppedFramesCount(): Long = synchronized(lock) { droppedStaleFrames }
+    fun droppedFramesCount(): Long = droppedStaleFrames
 
     fun attachSurface(newSurface: Surface?) {
-        synchronized(lock) {
-            if (surface === newSurface) return
-            stopCodecLocked()
-            surface = newSurface
-            if (newSurface != null) {
-                applySurfaceFrameRate(newSurface, targetFps.toFloat())
-                if (vsyncPacingEnabled) {
-                    startChoreographerLocked()
-                }
-            } else {
-                choreographerActive = false
+        handler.post {
+            if (surface !== newSurface) {
+                resetInput()
+                stopCodecOnThread()
+                surface = newSurface
+                newSurface?.let { applySurfaceFrameRate(it, targetFps.toFloat()) }
             }
         }
     }
 
-    fun submitFrame(data: ByteArray, width: Int, height: Int, codecId: Int, isKeyframe: Boolean) {
-        synchronized(lock) {
-            val targetSurface = surface ?: return
-            if (!targetSurface.isValid || data.isEmpty()) return
-
+    // Returns false when the stream needs a fresh IDR to resume after input overload.
+    fun submitFrame(data: ByteArray, width: Int, height: Int, codecId: Int, isKeyframe: Boolean): Boolean {
+        if (data.isEmpty()) return true
+        synchronized(queueLock) {
+            if (closed) return true
+            val frame = Frame(data, width, height, codecId, isKeyframe)
             if (codecId == 0) {
-                renderJpegFrame(targetSurface, data)
-                return
-            }
-
-            val mime = if (codecId == 2) MediaFormat.MIMETYPE_VIDEO_HEVC else MediaFormat.MIMETYPE_VIDEO_AVC
-            if (codec == null || configuredWidth != width || configuredHeight != height || configuredMime != mime) {
-                if (!isKeyframe && codec == null) return
-                configureHardwareCodecLocked(targetSurface, mime, width, height)
-            }
-
-            val active = codec ?: return
-            try {
-                val inIdx = active.dequeueInputBuffer(4_000)
-                if (inIdx >= 0) {
-                    val inputBuf = active.getInputBuffer(inIdx)
-                    inputBuf?.clear()
-                    inputBuf?.put(data)
-                    val flags = if (isKeyframe) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
-                    val stepUs = (1_000_000L / targetFps.coerceIn(15, 120))
-                    frameTimestampUs += stepUs
-                    active.queueInputBuffer(inIdx, 0, data.size, frameTimestampUs, flags)
+                frames.clear()
+                awaitingKeyframe = true
+            } else {
+                val oldest = frames.firstOrNull()
+                if (frames.size >= 2 || (oldest != null && frame.receivedUs - oldest.receivedUs > 35_000)) {
+                    frames.clear()
+                    awaitingKeyframe = true
                 }
+                if (awaitingKeyframe && !isKeyframe) return false
+                awaitingKeyframe = false
+            }
+            frames.addLast(frame)
+            if (!inputWorkPosted) {
+                inputWorkPosted = true
+                handler.post {
+                    synchronized(queueLock) { inputWorkPosted = false }
+                    feedCodec()
+                }
+            }
+            return true
+        }
+    }
 
-                if (vsyncPacingEnabled) {
-                    drainLatestOutputLocked(active)
-                } else {
-                    val info = MediaCodec.BufferInfo()
-                    var latestIdx = -1
-                    while (true) {
-                        val outIdx = active.dequeueOutputBuffer(info, 0)
-                        if (outIdx >= 0) {
-                            if (latestIdx >= 0) {
-                                active.releaseOutputBuffer(latestIdx, false)
-                                droppedStaleFrames += 1L
-                            }
-                            latestIdx = outIdx
+    private fun feedCodec() {
+        val targetSurface = surface
+        if (targetSurface == null || !targetSurface.isValid) {
+            resetInput()
+            return
+        }
+        try {
+            while (true) {
+                val frame = synchronized(queueLock) {
+                    val next = frames.firstOrNull() ?: return
+                    if (next.codecId != 0 && codec != null && matchesCodec(next) && inputBuffers.isEmpty()) {
+                        return
+                    }
+                    frames.removeFirst()
+                }
+                if (frame.codecId == 0) {
+                    stopCodecOnThread()
+                    renderJpegFrame(targetSurface, frame.data)
+                    continue
+                }
+                if (!frame.isKeyframe && System.nanoTime() / 1_000 - frame.receivedUs > 35_000) {
+                    resetInput()
+                    return
+                }
+                if (codec == null || !matchesCodec(frame)) {
+                    if (!frame.isKeyframe) {
+                        resetInput()
+                        return
+                    }
+                    stopCodecOnThread()
+                    configureCodec(targetSurface, frame)
+                }
+                val active = codec ?: return
+                val index = inputBuffers.removeFirstOrNull()
+                if (index == null) {
+                    synchronized(queueLock) {
+                        if (frames.size < 2 && !awaitingKeyframe) {
+                            frames.addFirst(frame)
                         } else {
-                            break
+                            frames.clear()
+                            awaitingKeyframe = true
                         }
                     }
-                    if (latestIdx >= 0) {
-                        active.releaseOutputBuffer(latestIdx, true)
-                    }
+                    return
                 }
-            } catch (_: Throwable) {
-                stopCodecLocked()
+                val input = checkNotNull(active.getInputBuffer(index))
+                input.clear()
+                input.put(frame.data)
+                val flags = if (frame.isKeyframe) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
+                active.queueInputBuffer(index, 0, frame.data.size, frame.receivedUs, flags)
             }
+        } catch (_: Exception) {
+            resetInput()
+            stopCodecOnThread()
         }
     }
 
-    private fun drainLatestOutputLocked(active: MediaCodec) {
-        val info = MediaCodec.BufferInfo()
-        while (true) {
-            val outIdx = try {
-                active.dequeueOutputBuffer(info, 0)
-            } catch (_: Throwable) {
-                -1
+    private fun mimeFor(codecId: Int) =
+        if (codecId == 2) MediaFormat.MIMETYPE_VIDEO_HEVC else MediaFormat.MIMETYPE_VIDEO_AVC
+
+    private fun matchesCodec(frame: Frame) =
+        configuredWidth == frame.width && configuredHeight == frame.height && configuredMime == mimeFor(frame.codecId)
+
+    private fun configureCodec(targetSurface: Surface, frame: Frame) {
+        val mime = mimeFor(frame.codecId)
+        val format = MediaFormat.createVideoFormat(mime, frame.width, frame.height)
+        val opRate = max(targetFps, displayRefreshHz.roundToInt()).coerceIn(30, 120)
+        format.setInteger(MediaFormat.KEY_FRAME_RATE, targetFps)
+        format.setInteger(MediaFormat.KEY_OPERATING_RATE, opRate)
+        format.setInteger(MediaFormat.KEY_PRIORITY, 0)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+        }
+        format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, max(frame.width * frame.height, frame.data.size))
+
+        val active = MediaCodec.createDecoderByType(mime)
+        codec = active
+        active.setCallback(object : MediaCodec.Callback() {
+            override fun onInputBufferAvailable(mc: MediaCodec, index: Int) {
+                if (mc !== codec) return
+                inputBuffers.addLast(index)
+                feedCodec()
             }
-            if (outIdx >= 0) {
-                if (pendingOutputIndex >= 0) {
-                    try {
-                        active.releaseOutputBuffer(pendingOutputIndex, false)
-                        droppedStaleFrames += 1L
-                    } catch (_: Throwable) {
+
+            override fun onOutputBufferAvailable(mc: MediaCodec, index: Int, info: MediaCodec.BufferInfo) {
+                if (mc !== codec) return
+                try {
+                    if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) {
+                        mc.releaseOutputBuffer(index, false)
+                        return
                     }
+                    if (pendingOutputIndex >= 0) {
+                        mc.releaseOutputBuffer(pendingOutputIndex, false)
+                        droppedStaleFrames++
+                    }
+                    pendingOutputIndex = index
+                    scheduleRender()
+                } catch (_: Exception) {
+                    resetInput()
+                    stopCodecOnThread()
                 }
-                pendingOutputIndex = outIdx
-            } else {
-                break
             }
+
+            override fun onOutputFormatChanged(mc: MediaCodec, format: MediaFormat) = Unit
+
+            override fun onError(mc: MediaCodec, error: MediaCodec.CodecException) {
+                if (mc === codec) {
+                    resetInput()
+                    stopCodecOnThread()
+                }
+            }
+        }, handler)
+        active.configure(format, targetSurface, null, 0)
+        active.start()
+        configuredWidth = frame.width
+        configuredHeight = frame.height
+        configuredMime = mime
+        droppedStaleFrames = 0
+        applySurfaceFrameRate(targetSurface, targetFps.toFloat())
+    }
+
+    private fun scheduleRender() {
+        if (renderPosted || pendingOutputIndex < 0) return
+        renderPosted = true
+        if (vsyncPacingEnabled) {
+            Choreographer.getInstance().postFrameCallback(vsyncCallback)
+        } else {
+            handler.post(immediateRender)
         }
     }
 
-    private fun startChoreographerLocked() {
-        if (choreographerActive) return
-        choreographerActive = true
-        mainHandler.post {
-            val shouldStart = synchronized(lock) { choreographerActive && surface != null && vsyncPacingEnabled }
-            if (shouldStart) {
-                Choreographer.getInstance().postFrameCallback(vsyncCallback)
-            }
+    private fun cancelRender() {
+        if (!renderPosted) return
+        if (vsyncPacingEnabled) {
+            Choreographer.getInstance().removeFrameCallback(vsyncCallback)
+        } else {
+            handler.removeCallbacks(immediateRender)
+        }
+        renderPosted = false
+    }
+
+    private fun renderPending(frameTimeNanos: Long?) {
+        val active = codec ?: return
+        val index = pendingOutputIndex
+        if (index < 0) return
+        pendingOutputIndex = -1
+        try {
+            active.releaseOutputBuffer(index, frameTimeNanos ?: System.nanoTime())
+        } catch (_: Exception) {
+            resetInput()
+            stopCodecOnThread()
         }
     }
 
@@ -232,36 +289,6 @@ class VideoSurfaceDecoder {
                 )
             } catch (_: Throwable) {
             }
-        }
-    }
-
-    private fun configureHardwareCodecLocked(targetSurface: Surface, mime: String, width: Int, height: Int) {
-        stopCodecLocked()
-        try {
-            val format = MediaFormat.createVideoFormat(mime, width, height)
-            val opRate = max(targetFps, displayRefreshHz.roundToInt()).coerceIn(30, 120)
-            format.setInteger(MediaFormat.KEY_FRAME_RATE, targetFps.coerceIn(15, 120))
-            format.setInteger(MediaFormat.KEY_OPERATING_RATE, opRate)
-            format.setInteger(MediaFormat.KEY_PRIORITY, 0)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
-            }
-            format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, width * height)
-
-            val mc = MediaCodec.createDecoderByType(mime)
-            mc.configure(format, targetSurface, null, 0)
-            mc.start()
-            codec = mc
-            configuredWidth = width
-            configuredHeight = height
-            configuredMime = mime
-            droppedStaleFrames = 0L
-            applySurfaceFrameRate(targetSurface, targetFps.toFloat())
-            if (vsyncPacingEnabled) {
-                startChoreographerLocked()
-            }
-        } catch (_: Throwable) {
-            stopCodecLocked()
         }
     }
 
@@ -288,29 +315,44 @@ class VideoSurfaceDecoder {
     }
 
     fun stopCodec() {
-        synchronized(lock) {
-            stopCodecLocked()
+        handler.post {
+            resetInput()
+            stopCodecOnThread()
         }
     }
 
-    private fun stopCodecLocked() {
-        pendingOutputIndex = -1
-        try {
-            codec?.stop()
-            codec?.release()
-        } catch (_: Throwable) {
+    private fun resetInput() {
+        synchronized(queueLock) {
+            frames.clear()
+            awaitingKeyframe = true
         }
+    }
+
+    private fun stopCodecOnThread() {
+        val active = codec
         codec = null
+        cancelRender()
+        pendingOutputIndex = -1
+        inputBuffers.clear()
         configuredWidth = 0
         configuredHeight = 0
         configuredMime = ""
+        if (active != null) {
+            runCatching { active.stop() }
+            runCatching { active.release() }
+        }
     }
 
     fun release() {
-        synchronized(lock) {
-            choreographerActive = false
-            stopCodecLocked()
+        synchronized(queueLock) {
+            if (closed) return
+            closed = true
+            frames.clear()
+        }
+        handler.post {
+            stopCodecOnThread()
             surface = null
+            thread.quitSafely()
         }
     }
 }

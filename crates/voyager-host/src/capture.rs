@@ -138,8 +138,8 @@ pub fn capture_and_encode_frame(
     target_height: u16,
     jpeg_quality: u8,
 ) -> Result<EncodedFrame> {
-    let w = target_width.clamp(160, 1920);
-    let h = target_height.clamp(90, 1080);
+    let w = target_width.clamp(160, 3840);
+    let h = target_height.clamp(90, 2160);
     let capture_time_us = now_micros();
 
     let rgb = capture_rgb_pixels(frame_id, w, h);

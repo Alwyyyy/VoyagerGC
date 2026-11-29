@@ -10,31 +10,16 @@ pub fn has_h264_annex_b_start_code(data: &[u8]) -> bool {
     data.windows(4).any(|w| w == [0, 0, 0, 1]) || data.windows(3).any(|w| w == [0, 0, 1])
 }
 
-/// Checks whether an H.264 Annex-B buffer contains an IDR slice (NAL type 5) or SPS (NAL type 7).
+/// An IDR slice marks a random access point. Parameter sets alone do not.
 #[cfg(any(windows, test))]
 pub fn is_h264_keyframe(data: &[u8]) -> bool {
-    let mut i = 0;
-    while i + 4 < data.len() {
-        let nal_offset = if data[i..i + 4] == [0, 0, 0, 1] {
-            Some(i + 4)
-        } else if data[i..i + 3] == [0, 0, 1] {
-            Some(i + 3)
-        } else {
-            None
-        };
-        if let Some(off) = nal_offset {
-            if off < data.len() {
-                let nal_type = data[off] & 0x1F;
-                if nal_type == 5 || nal_type == 7 {
-                    return true;
-                }
-            }
-            i = off;
-        } else {
-            i += 1;
-        }
-    }
-    false
+    has_annex_b_nal(data, 5)
+}
+
+#[cfg(any(windows, test))]
+fn has_annex_b_nal(data: &[u8], nal_type: u8) -> bool {
+    data.windows(4)
+        .any(|nal| nal[..3] == [0, 0, 1] && nal[3] & 0x1f == nal_type)
 }
 
 #[cfg(windows)]
@@ -44,13 +29,14 @@ pub struct MfH264Encoder {
     codec_api: Option<windows::Win32::Media::MediaFoundation::ICodecAPI>,
     width: u32,
     height: u32,
-    fps: u32,
+    input_credits: u32,
+    in_flight: u32,
     frame_duration_100ns: i64,
     mft_provides_samples: bool,
     output_buf_size: u32,
     name: String,
     is_hardware: bool,
-    mf_started: bool,
+    _platform: Option<MfPlatform>,
 }
 
 #[cfg(windows)]
@@ -65,24 +51,33 @@ impl MfH264Encoder {
         };
         use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 
-        let w = (width & !1).clamp(160, 1920);
-        let h = (height & !1).clamp(90, 1080);
-        let target_fps = fps.clamp(15, 60);
+        let w = (width & !1).clamp(160, 3840);
+        let h = (height & !1).clamp(90, 2160);
+        let target_fps = fps.clamp(15, 120);
 
         unsafe {
-            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-            MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET)?;
+            CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
         }
+        let mut platform = MfPlatform { started: false };
+        unsafe { MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET)? };
+        platform.started = true;
 
         // Try hardware async MFT first (AMD AMF / NVIDIA NVENC / Intel QSV), then built-in sync H.264 MFT.
         let hw_flags = MFT_ENUM_FLAG_HARDWARE.0 | MFT_ENUM_FLAG_SORTANDFILTER.0;
-        if let Ok(enc) = Self::try_init_with_flags(w, h, target_fps, bitrate_bps, hw_flags, true) {
-            return Ok(enc);
-        }
-
-        let sw_flags = MFT_ENUM_FLAG_SYNCMFT.0 | MFT_ENUM_FLAG_SORTANDFILTER.0;
-        Self::try_init_with_flags(w, h, target_fps, bitrate_bps, sw_flags, false)
-            .map_err(|e| anyhow!("Media Foundation H.264 encoder init failed: {e}"))
+        let mut encoder =
+            match Self::try_init_with_flags(w, h, target_fps, bitrate_bps, hw_flags, true) {
+                Ok(encoder) => encoder,
+                Err(error) => {
+                    tracing::warn!(
+                        "No hardware H.264 MFT accepted {w}x{h}@{target_fps}: {error:#}"
+                    );
+                    let flags = MFT_ENUM_FLAG_SYNCMFT.0 | MFT_ENUM_FLAG_SORTANDFILTER.0;
+                    Self::try_init_with_flags(w, h, target_fps, bitrate_bps, flags, false)
+                        .map_err(|e| anyhow!("Media Foundation H.264 encoder init failed: {e:#}"))?
+                }
+            };
+        encoder._platform = Some(platform);
+        Ok(encoder)
     }
 
     fn try_init_with_flags(
@@ -94,17 +89,9 @@ impl MfH264Encoder {
         is_hardware: bool,
     ) -> Result<Self> {
         use anyhow::anyhow;
-        use windows::core::Interface;
         use windows::Win32::Media::MediaFoundation::{
-            eAVEncH264VProfile_Base, ICodecAPI, IMFActivate, IMFMediaEventGenerator, IMFMediaType,
-            IMFTransform, MFCreateMediaType, MFMediaType_Video, MFTEnumEx,
-            MFT_FRIENDLY_NAME_Attribute, MFVideoFormat_H264, MFVideoFormat_NV12,
-            MFVideoInterlace_Progressive, MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG,
-            MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_START_OF_STREAM,
-            MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES,
-            MFT_REGISTER_TYPE_INFO, MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE,
-            MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MPEG2_PROFILE, MF_MT_SUBTYPE,
-            MF_TRANSFORM_ASYNC, MF_TRANSFORM_ASYNC_UNLOCK,
+            IMFActivate, IMFTransform, MFMediaType_Video, MFTEnumEx, MFT_FRIENDLY_NAME_Attribute,
+            MFVideoFormat_H264, MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG, MFT_REGISTER_TYPE_INFO,
         };
         use windows::Win32::System::Com::CoTaskMemFree;
 
@@ -125,36 +112,64 @@ impl MfH264Encoder {
                 &mut count,
             )?;
 
-            if count == 0 || activates_ptr.is_null() {
-                return Err(anyhow!("no matching H.264 MFT found"));
+            let mut activates = Vec::with_capacity(count as usize);
+            if !activates_ptr.is_null() {
+                for idx in 0..count as usize {
+                    activates.extend(std::ptr::read(activates_ptr.add(idx)));
+                }
+                CoTaskMemFree(Some(activates_ptr.cast()));
             }
 
-            let activates = std::slice::from_raw_parts(activates_ptr, count as usize);
-            let mut chosen: Option<(IMFTransform, String)> = None;
-
-            for act in activates.iter().flatten() {
-                let name = read_mft_friendly_name(act, MFT_FRIENDLY_NAME_Attribute)
+            let mut last_error = anyhow!("no matching H.264 MFT found");
+            for act in activates {
+                let name = read_mft_friendly_name(&act, MFT_FRIENDLY_NAME_Attribute)
                     .unwrap_or_else(|| "Windows H.264 MFT".into());
-                if let Ok(transform) = act.ActivateObject::<IMFTransform>() {
-                    chosen = Some((transform, name));
-                    break;
+                let candidate = act
+                    .ActivateObject::<IMFTransform>()
+                    .map_err(anyhow::Error::from)
+                    .and_then(|transform| {
+                        Self::configure(
+                            transform,
+                            name.clone(),
+                            (width, height),
+                            fps,
+                            bitrate_bps,
+                            is_hardware,
+                        )
+                    });
+                match candidate {
+                    Ok(encoder) => return Ok(encoder),
+                    Err(error) => {
+                        tracing::debug!(
+                            "H.264 MFT {name} rejected stream configuration: {error:#}"
+                        );
+                        last_error = error.context(name);
+                        let _ = act.ShutdownObject();
+                    }
                 }
             }
+            Err(last_error)
+        }
+    }
 
-            // Release COM pointers and free array returned by MFTEnumEx.
-            for idx in 0..(count as usize) {
-                std::ptr::drop_in_place(activates_ptr.add(idx));
-            }
-            CoTaskMemFree(Some(activates_ptr as *const std::ffi::c_void));
+    fn configure(
+        transform: windows::Win32::Media::MediaFoundation::IMFTransform,
+        name: String,
+        (width, height): (u32, u32),
+        fps: u32,
+        bitrate_bps: u32,
+        is_hardware: bool,
+    ) -> Result<Self> {
+        use windows::core::Interface;
+        use windows::Win32::Media::MediaFoundation::*;
 
-            let (transform, name) =
-                chosen.ok_or_else(|| anyhow!("failed to activate H.264 MFT"))?;
-
+        unsafe {
             let mut event_gen = None;
             if let Ok(attrs) = transform.GetAttributes() {
+                let _ = attrs.SetUINT32(&MF_LOW_LATENCY, 1);
                 if attrs.GetUINT32(&MF_TRANSFORM_ASYNC).unwrap_or(0) != 0 {
                     attrs.SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1)?;
-                    event_gen = transform.cast::<IMFMediaEventGenerator>().ok();
+                    event_gen = Some(transform.cast::<IMFMediaEventGenerator>()?);
                 }
             }
 
@@ -170,7 +185,10 @@ impl MfH264Encoder {
             out_type.SetUINT64(&MF_MT_FRAME_SIZE, frame_size)?;
             out_type.SetUINT64(&MF_MT_FRAME_RATE, frame_rate)?;
             let _ = out_type.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_Base.0 as u32);
-            transform.SetOutputType(0, &out_type, 0)?;
+            if transform.SetOutputType(0, &out_type, 0).is_err() {
+                let _ = out_type.DeleteItem(&MF_MT_MPEG2_PROFILE);
+                transform.SetOutputType(0, &out_type, 0)?;
+            }
 
             // 2. Configure NV12 input type
             let in_type: IMFMediaType = MFCreateMediaType()?;
@@ -180,6 +198,14 @@ impl MfH264Encoder {
             in_type.SetUINT64(&MF_MT_FRAME_SIZE, frame_size)?;
             in_type.SetUINT64(&MF_MT_FRAME_RATE, frame_rate)?;
             transform.SetInputType(0, &in_type, 0)?;
+
+            let actual_rate = transform
+                .GetOutputCurrentType(0)?
+                .GetUINT64(&MF_MT_FRAME_RATE)?;
+            let denominator = actual_rate & u64::from(u32::MAX);
+            if denominator == 0 || (actual_rate >> 32) != u64::from(fps) * denominator {
+                anyhow::bail!("encoder negotiated a different frame rate");
+            }
 
             // 3. Enable low-latency encoding & 1-second GOP via ICodecAPI
             let codec_api = transform.cast::<ICodecAPI>().ok();
@@ -204,13 +230,14 @@ impl MfH264Encoder {
                 codec_api,
                 width,
                 height,
-                fps,
+                input_credits: 0,
+                in_flight: 0,
                 frame_duration_100ns: 10_000_000 / i64::from(fps),
                 mft_provides_samples,
                 output_buf_size,
                 name,
                 is_hardware,
-                mf_started: true,
+                _platform: None,
             })
         }
     }
@@ -238,19 +265,22 @@ impl MfH264Encoder {
         }
     }
 
-    /// Encodes one NV12 frame into an H.264 Annex-B NAL bitstream packet.
-    pub fn encode_nv12(
-        &mut self,
-        nv12: &[u8],
-        frame_index: u64,
-        force_idr: bool,
-    ) -> Result<Option<(Vec<u8>, bool)>> {
+    pub fn can_submit(&self) -> bool {
+        !self.is_async() || (self.input_credits > 0 && self.in_flight < 3)
+    }
+
+    pub fn is_async(&self) -> bool {
+        self.event_gen.is_some()
+    }
+
+    pub fn has_pending_output(&self) -> bool {
+        self.is_async() && self.in_flight > 0
+    }
+
+    pub fn submit_nv12(&mut self, nv12: &[u8], timestamp_us: u64, force_idr: bool) -> Result<()> {
         use windows::core::VARIANT;
         use windows::Win32::Media::MediaFoundation::{
-            CODECAPI_AVEncVideoForceKeyFrame, METransformHaveOutput, METransformNeedInput,
-            MFCreateMemoryBuffer, MFCreateSample, MFSampleExtension_CleanPoint,
-            MFT_OUTPUT_DATA_BUFFER, MF_EVENT_FLAG_NONE, MF_E_TRANSFORM_NEED_MORE_INPUT,
-            MF_E_TRANSFORM_STREAM_CHANGE,
+            CODECAPI_AVEncVideoForceKeyFrame, MFCreateMemoryBuffer, MFCreateSample,
         };
 
         let expected_len = (self.width as usize) * (self.height as usize) * 3 / 2;
@@ -275,69 +305,79 @@ impl MfH264Encoder {
 
             let sample = MFCreateSample()?;
             sample.AddBuffer(&in_buf)?;
-            sample.SetSampleTime((frame_index as i64) * self.frame_duration_100ns)?;
+            sample.SetSampleTime(timestamp_us as i64 * 10)?;
             sample.SetSampleDuration(self.frame_duration_100ns)?;
-
-            if let Some(ev_gen) = self.event_gen.as_ref() {
-                // Async hardware MFT event handshake
-                let mut input_fed = false;
-                for _ in 0..8 {
-                    let event = ev_gen.GetEvent(MF_EVENT_FLAG_NONE)?;
-                    let etype = event.GetType()?;
-                    if etype == METransformNeedInput.0 as u32 && !input_fed {
-                        self.transform.ProcessInput(0, &sample, 0)?;
-                        input_fed = true;
-                    } else if etype == METransformHaveOutput.0 as u32 {
-                        if let Some(out) = self.drain_one_output_sample()? {
-                            return Ok(Some(out));
-                        }
-                    }
-                    if input_fed && etype == METransformNeedInput.0 as u32 {
-                        // Pipeline still warming up (first 1-2 frames)
-                        break;
-                    }
-                }
-                return Ok(None);
-            }
-
-            // Synchronous MFT flow
             self.transform.ProcessInput(0, &sample, 0)?;
-
-            for _ in 0..4 {
-                match self.drain_one_output_sample() {
-                    Ok(Some(out)) => return Ok(Some(out)),
-                    Ok(None) => return Ok(None),
-                    Err(e) => {
-                        if let Some(werr) = e.downcast_ref::<windows::core::Error>() {
-                            if werr.code() == MF_E_TRANSFORM_NEED_MORE_INPUT {
-                                return Ok(None);
-                            }
-                            if werr.code() == MF_E_TRANSFORM_STREAM_CHANGE {
-                                if let Ok(new_type) = self.transform.GetOutputAvailableType(0, 0) {
-                                    let _ = self.transform.SetOutputType(0, &new_type, 0);
-                                }
-                                continue;
-                            }
-                        }
-                        return Err(e);
-                    }
-                }
+            if self.event_gen.is_some() {
+                self.input_credits -= 1;
+                self.in_flight += 1;
             }
-
-            // Keep `fps` referenced cleanly.
-            let _ = self.fps;
-            let _ = (
-                MFT_OUTPUT_DATA_BUFFER::default(),
-                MFSampleExtension_CleanPoint,
-            );
-            Ok(None)
+            Ok(())
         }
     }
 
-    unsafe fn drain_one_output_sample(&self) -> Result<Option<(Vec<u8>, bool)>> {
+    pub fn poll_output(&mut self, output: &mut Vec<EncodedFrame>) -> Result<()> {
+        use windows::Win32::Media::MediaFoundation::*;
+        unsafe {
+            if let Some(events) = self.event_gen.as_ref() {
+                while output.len() < 8 {
+                    let event = match events.GetEvent(MF_EVENT_FLAG_NO_WAIT) {
+                        Ok(event) => event,
+                        Err(error) if error.code() == MF_E_NO_EVENTS_AVAILABLE => break,
+                        Err(error) => return Err(error.into()),
+                    };
+                    event.GetStatus()?.ok()?;
+                    match event.GetType()? as i32 {
+                        kind if kind == METransformNeedInput.0 => self.input_credits += 1,
+                        kind if kind == METransformHaveOutput.0 => {
+                            if let Some(frame) = self.read_output()? {
+                                self.in_flight = self.in_flight.saturating_sub(1);
+                                output.push(frame);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            } else {
+                while output.len() < 8 {
+                    match self.read_output() {
+                        Ok(Some(frame)) => output.push(frame),
+                        Ok(None) => break,
+                        Err(error)
+                            if error
+                                .downcast_ref::<windows::core::Error>()
+                                .is_some_and(|e| e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT) =>
+                        {
+                            break
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
+            }
+            Ok(())
+        }
+    }
+
+    unsafe fn read_output(&self) -> Result<Option<EncodedFrame>> {
+        use windows::Win32::Media::MediaFoundation::MF_E_TRANSFORM_STREAM_CHANGE;
+        match self.drain_one_output_sample() {
+            Err(error)
+                if error
+                    .downcast_ref::<windows::core::Error>()
+                    .is_some_and(|e| e.code() == MF_E_TRANSFORM_STREAM_CHANGE) =>
+            {
+                let media_type = self.transform.GetOutputAvailableType(0, 0)?;
+                self.transform.SetOutputType(0, &media_type, 0)?;
+                self.drain_one_output_sample()
+            }
+            result => result,
+        }
+    }
+
+    unsafe fn drain_one_output_sample(&self) -> Result<Option<EncodedFrame>> {
         use windows::Win32::Media::MediaFoundation::{
             MFCreateMemoryBuffer, MFCreateSample, MFSampleExtension_CleanPoint,
-            MFT_OUTPUT_DATA_BUFFER,
+            MFT_OUTPUT_DATA_BUFFER, MF_MT_MPEG_SEQUENCE_HEADER,
         };
 
         let sample = if self.mft_provides_samples {
@@ -378,7 +418,7 @@ impl MfH264Encoder {
         let mut ptr = std::ptr::null_mut();
         let mut cur_len = 0u32;
         contiguous.Lock(&mut ptr, None, Some(&mut cur_len))?;
-        let bytes = if !ptr.is_null() && cur_len > 0 {
+        let mut bytes = if !ptr.is_null() && cur_len > 0 {
             std::slice::from_raw_parts(ptr, cur_len as usize).to_vec()
         } else {
             Vec::new()
@@ -389,19 +429,51 @@ impl MfH264Encoder {
             Ok(None)
         } else {
             let keyframe = clean_point || is_h264_keyframe(&bytes);
-            Ok(Some((bytes, keyframe)))
+            if keyframe && !(has_annex_b_nal(&bytes, 7) && has_annex_b_nal(&bytes, 8)) {
+                if let Ok(media_type) = self.transform.GetOutputCurrentType(0) {
+                    if let Ok(size) = media_type.GetBlobSize(&MF_MT_MPEG_SEQUENCE_HEADER) {
+                        let mut header = vec![0; size as usize];
+                        if media_type
+                            .GetBlob(&MF_MT_MPEG_SEQUENCE_HEADER, &mut header, None)
+                            .is_ok()
+                            && has_annex_b_nal(&header, 7)
+                            && has_annex_b_nal(&header, 8)
+                        {
+                            header.append(&mut bytes);
+                            bytes = header;
+                        }
+                    }
+                }
+            }
+            Ok(Some(EncodedFrame {
+                bytes,
+                keyframe,
+                timestamp_us: out_sample.GetSampleTime()?.max(0) as u64 / 10,
+            }))
         }
     }
 }
 
 #[cfg(windows)]
-impl Drop for MfH264Encoder {
+pub struct EncodedFrame {
+    pub bytes: Vec<u8>,
+    pub keyframe: bool,
+    pub timestamp_us: u64,
+}
+
+#[cfg(windows)]
+struct MfPlatform {
+    started: bool,
+}
+
+#[cfg(windows)]
+impl Drop for MfPlatform {
     fn drop(&mut self) {
-        if self.mf_started {
-            unsafe {
+        unsafe {
+            if self.started {
                 let _ = windows::Win32::Media::MediaFoundation::MFShutdown();
             }
-            self.mf_started = false;
+            windows::Win32::System::Com::CoUninitialize();
         }
     }
 }
@@ -457,6 +529,7 @@ mod tests {
         ];
         assert!(has_h264_annex_b_start_code(&sps_idr));
         assert!(is_h264_keyframe(&sps_idr));
+        assert!(!is_h264_keyframe(&sps_idr[..8]));
 
         let p_frame = [0x00, 0x00, 0x00, 0x01, 0x41, 0x9A, 0x24];
         assert!(has_h264_annex_b_start_code(&p_frame));
@@ -466,24 +539,40 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn encodes_nv12_frames_into_real_h264_annex_b_bitstream() {
-        let mut enc = MfH264Encoder::new(640, 360, 30, 3_000_000).expect("init H.264 MFT");
+        use std::time::{Duration, Instant};
+        let mut enc = MfH264Encoder::new(640, 360, 60, 3_000_000).expect("init H.264 MFT");
+        eprintln!(
+            "Testing {} (hardware={}) at 640x360@60",
+            enc.encoder_name(),
+            enc.is_hardware()
+        );
         let mut nv12 = vec![128u8; 640 * 360 * 3 / 2];
-        let mut emitted = Vec::new();
-        for idx in 0..8u64 {
-            // Vary luma slightly each frame so encoder emits output frames promptly.
-            for byte in nv12.iter_mut().take(640 * 360) {
-                *byte = ((idx * 17 + 40) % 220) as u8;
+        let mut output = Vec::new();
+        let mut submitted = 0u64;
+        let mut emitted = 0u64;
+        let mut has_keyframe = false;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline && emitted < 8 {
+            enc.poll_output(&mut output).expect("poll H.264 output");
+            for frame in output.drain(..) {
+                assert!(has_h264_annex_b_start_code(&frame.bytes));
+                assert_eq!(frame.timestamp_us, emitted * 16_667);
+                has_keyframe |= frame.keyframe;
+                emitted += 1;
             }
-            if let Some((bytes, keyframe)) = enc.encode_nv12(&nv12, idx, idx == 0).expect("encode")
-            {
-                assert!(has_h264_annex_b_start_code(&bytes));
-                emitted.push((bytes.len(), keyframe));
+            if submitted < 10 && enc.can_submit() {
+                nv12[..640 * 360].fill(((submitted * 17 + 40) % 220) as u8);
+                enc.submit_nv12(&nv12, submitted * 16_667, submitted == 0)
+                    .expect("submit NV12");
+                submitted += 1;
             }
+            std::thread::sleep(Duration::from_millis(1));
         }
         assert!(
-            !emitted.is_empty(),
-            "H.264 MFT ({}) should emit at least one Annex-B frame",
+            emitted >= 8,
+            "{} emitted {emitted} frames",
             enc.encoder_name()
         );
+        assert!(has_keyframe);
     }
 }

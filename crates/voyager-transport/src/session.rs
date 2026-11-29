@@ -6,7 +6,7 @@ use thiserror::Error;
 use tokio::net::UdpSocket;
 use voyager_protocol::packet::{decode_packet, encode_packet, Packet, WireError};
 
-const MAX_UDP_DATAGRAM: usize = 65_507;
+pub const MAX_UDP_DATAGRAM: usize = 65_507;
 
 #[derive(Debug, Error)]
 pub enum TransportError {
@@ -31,6 +31,10 @@ impl EncryptedUdpEndpoint {
         role: PeerRole,
     ) -> Result<Self, TransportError> {
         let socket = UdpSocket::bind(bind_addr).await?;
+        // Leave headroom for a burst of shards from a large keyframe.
+        if role == PeerRole::Client {
+            let _ = socket2::SockRef::from(&socket).set_recv_buffer_size(1024 * 1024);
+        }
         Ok(Self {
             socket,
             cipher: SessionCipher::new(shared_key, role),
@@ -72,9 +76,16 @@ impl EncryptedUdpEndpoint {
     }
 
     pub async fn recv_packet(&self) -> Result<(Packet, SocketAddr), TransportError> {
-        let mut buf = vec![0u8; MAX_UDP_DATAGRAM];
+        let mut buf = Box::new([0u8; MAX_UDP_DATAGRAM]);
+        self.recv_packet_with_buffer(&mut buf).await
+    }
+
+    pub async fn recv_packet_with_buffer(
+        &self,
+        buf: &mut [u8; MAX_UDP_DATAGRAM],
+    ) -> Result<(Packet, SocketAddr), TransportError> {
         loop {
-            let (len, peer) = self.socket.recv_from(&mut buf).await?;
+            let (len, peer) = self.socket.recv_from(buf).await?;
             match self.cipher.open(&buf[..len]) {
                 Ok(plain) => {
                     let packet = decode_packet(&plain)?;

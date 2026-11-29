@@ -10,7 +10,7 @@ pub struct DxgiDesktopCapturer {
     staging: Option<windows::Win32::Graphics::Direct3D11::ID3D11Texture2D>,
     width: u32,
     height: u32,
-    last_bgra: Vec<u8>,
+    cached_size: Option<(usize, usize)>,
 }
 
 #[cfg(windows)]
@@ -60,7 +60,7 @@ impl DxgiDesktopCapturer {
                 staging: None,
                 width,
                 height,
-                last_bgra: Vec::new(),
+                cached_size: None,
             })
         }
     }
@@ -69,8 +69,8 @@ impl DxgiDesktopCapturer {
         (self.width, self.height)
     }
 
-    /// Acquires the latest GPU desktop frame (or reuses the previous cached frame when idle).
-    pub fn capture_bgra(&mut self, timeout_ms: u32) -> Result<Option<(u32, u32, &[u8])>> {
+    /// Convert directly from the pitched staging map and reuse NV12 when the desktop is idle.
+    pub fn capture_nv12(&mut self, width: usize, height: usize, out: &mut Vec<u8>) -> Result<bool> {
         use windows::core::Interface;
         use windows::Win32::Graphics::Direct3D11::{
             ID3D11Texture2D, D3D11_CPU_ACCESS_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ,
@@ -83,19 +83,19 @@ impl DxgiDesktopCapturer {
             let mut resource = None;
             match self
                 .duplication
-                .AcquireNextFrame(timeout_ms, &mut info, &mut resource)
+                .AcquireNextFrame(0, &mut info, &mut resource)
             {
                 Ok(()) => {}
                 Err(err) if err.code() == DXGI_ERROR_WAIT_TIMEOUT => {
-                    if !self.last_bgra.is_empty() {
-                        return Ok(Some((self.width, self.height, &self.last_bgra)));
-                    }
-                    return Ok(None);
+                    return Ok(self.cached_size == Some((width, height)) && !out.is_empty());
                 }
                 Err(err) => return Err(err.into()),
             }
 
-            let copy_result: Result<()> = (|| {
+            let copy_result: Result<bool> = (|| {
+                if info.LastPresentTime == 0 && self.cached_size == Some((width, height)) {
+                    return Ok(!out.is_empty());
+                }
                 let res = resource.ok_or_else(|| anyhow::anyhow!("null DXGI resource"))?;
                 let src_tex: ID3D11Texture2D = res.cast()?;
                 let mut desc = D3D11_TEXTURE2D_DESC::default();
@@ -132,26 +132,23 @@ impl DxgiDesktopCapturer {
                 self.context
                     .Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
 
-                let row_bytes = (self.width as usize) * 4;
-                let total_bytes = row_bytes * (self.height as usize);
-                if self.last_bgra.len() != total_bytes {
-                    self.last_bgra.resize(total_bytes, 0);
-                }
                 let pitch = mapped.RowPitch as usize;
-                let src_ptr = mapped.pData as *const u8;
-                for y in 0..(self.height as usize) {
-                    let src_row = std::slice::from_raw_parts(src_ptr.add(y * pitch), row_bytes);
-                    let dst_row = &mut self.last_bgra[y * row_bytes..(y + 1) * row_bytes];
-                    dst_row.copy_from_slice(src_row);
-                }
-
+                let len = (self.height as usize - 1) * pitch + self.width as usize * 4;
+                let pixels = std::slice::from_raw_parts(mapped.pData.cast::<u8>(), len);
+                convert_nv12(
+                    pixels,
+                    (self.width as usize, self.height as usize),
+                    pitch,
+                    (width, height),
+                    out,
+                );
                 self.context.Unmap(staging, 0);
-                Ok(())
+                self.cached_size = Some((width, height));
+                Ok(true)
             })();
 
             let _ = self.duplication.ReleaseFrame();
-            copy_result?;
-            Ok(Some((self.width, self.height, &self.last_bgra)))
+            copy_result
         }
     }
 }
@@ -166,9 +163,25 @@ pub fn bgra_to_scaled_nv12(
     dst_h: usize,
     out_nv12: &mut Vec<u8>,
 ) {
+    convert_nv12(bgra, (src_w, src_h), src_w * 4, (dst_w, dst_h), out_nv12);
+}
+
+#[cfg(any(windows, test))]
+fn convert_nv12(
+    bgra: &[u8],
+    (src_w, src_h): (usize, usize),
+    pitch: usize,
+    (dst_w, dst_h): (usize, usize),
+    out_nv12: &mut Vec<u8>,
+) {
     let dw = dst_w & !1;
     let dh = dst_h & !1;
-    if dw == 0 || dh == 0 || src_w == 0 || src_h == 0 || bgra.len() < src_w * src_h * 4 {
+    if dw == 0
+        || dh == 0
+        || src_w == 0
+        || src_h == 0
+        || bgra.len() < (src_h - 1) * pitch + src_w * 4
+    {
         return;
     }
     let y_plane_len = dw * dh;
@@ -176,37 +189,108 @@ pub fn bgra_to_scaled_nv12(
     out_nv12.resize(y_plane_len + uv_plane_len, 128);
 
     let (y_plane, uv_plane) = out_nv12.split_at_mut(y_plane_len);
-    let sx_table: Vec<usize> = (0..dw).map(|dx| ((dx * src_w) / dw) * 4).collect();
-
-    for dy in 0..dh {
-        let sy = (dy * src_h) / dh;
-        let src_row = sy * src_w * 4;
-        let y_row = dy * dw;
-        let write_uv = (dy & 1) == 0;
-        let uv_row = (dy / 2) * dw;
-
-        for (dx, &sx_off) in sx_table.iter().enumerate() {
-            let p = src_row + sx_off;
-            let b = i32::from(bgra[p]);
-            let g = i32::from(bgra[p + 1]);
-            let r = i32::from(bgra[p + 2]);
-
-            let y = ((66 * r + 129 * g + 25 * b + 128) >> 8) + 16;
-            y_plane[y_row + dx] = y.clamp(0, 255) as u8;
-
-            if write_uv && (dx & 1) == 0 {
-                let u = ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128;
-                let v = ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128;
-                uv_plane[uv_row + dx] = u.clamp(0, 255) as u8;
-                uv_plane[uv_row + dx + 1] = v.clamp(0, 255) as u8;
+    let columns: Vec<usize> = if src_w == dw {
+        Vec::new()
+    } else {
+        (0..dw).map(|x| (x * src_w / dw) * 4).collect()
+    };
+    let rows = (0..dh).map(|y| {
+        let start = (y * src_h / dh) * pitch;
+        &bgra[start..start + src_w * 4]
+    });
+    for (src, dst) in rows.clone().zip(y_plane.chunks_exact_mut(dw)) {
+        if columns.is_empty() {
+            luma_row(src, dst);
+        } else {
+            for (&offset, y) in columns.iter().zip(dst) {
+                *y = luma(&src[offset..]);
             }
         }
+    }
+    for (src, dst) in rows.step_by(2).zip(uv_plane.chunks_exact_mut(dw)) {
+        for (x, uv) in dst.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            let offset = columns.get(x * 2).copied().unwrap_or(x * 8);
+            let b = i32::from(src[offset]);
+            let g = i32::from(src[offset + 1]);
+            let r = i32::from(src[offset + 2]);
+            uv[0] = (((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128) as u8;
+            uv[1] = (((112 * r - 94 * g - 18 * b + 128) >> 8) + 128) as u8;
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
+fn luma(pixel: &[u8]) -> u8 {
+    let [b, g, r] = [pixel[0], pixel[1], pixel[2]].map(u32::from);
+    (((66 * r + 129 * g + 25 * b + 128) >> 8) + 16) as u8
+}
+
+#[cfg(any(windows, test))]
+fn luma_row(src: &[u8], dst: &mut [u8]) {
+    #[cfg(target_arch = "x86_64")]
+    let (src, dst) = {
+        use std::arch::x86_64::*;
+        let pixels = dst.len() / 4 * 4;
+        // SSE2 is baseline on x86-64. Each 32-bit lane holds one BGRA pixel.
+        unsafe {
+            let mask = _mm_set1_epi32(255);
+            for (input, output) in src[..pixels * 4]
+                .as_chunks::<16>()
+                .0
+                .iter()
+                .zip(dst.as_chunks_mut::<4>().0.iter_mut())
+            {
+                let bgra = _mm_loadu_si128(input.as_ptr().cast());
+                let b = _mm_mullo_epi16(_mm_and_si128(bgra, mask), _mm_set1_epi16(25));
+                let g = _mm_mullo_epi16(
+                    _mm_and_si128(_mm_srli_epi32::<8>(bgra), mask),
+                    _mm_set1_epi16(129),
+                );
+                let r = _mm_mullo_epi16(
+                    _mm_and_si128(_mm_srli_epi32::<16>(bgra), mask),
+                    _mm_set1_epi16(66),
+                );
+                let sum = _mm_add_epi16(_mm_add_epi16(b, g), _mm_add_epi16(r, _mm_set1_epi32(128)));
+                let y = _mm_add_epi16(_mm_srli_epi16::<8>(sum), _mm_set1_epi32(16));
+                let packed = _mm_packs_epi32(y, y);
+                let bytes = _mm_cvtsi128_si32(_mm_packus_epi16(packed, packed));
+                output.copy_from_slice(&bytes.to_le_bytes());
+            }
+        }
+        (&src[pixels * 4..], &mut dst[pixels..])
+    };
+    for (pixel, y) in src.as_chunks::<4>().0.iter().zip(dst) {
+        *y = luma(pixel);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn converts_pitched_bgra_with_simd_and_scalar_tail() {
+        let mut bgra = vec![0xff; 56];
+        let colors = [
+            [0, 0, 0, 0],
+            [255, 255, 255, 0],
+            [0, 0, 255, 0],
+            [0, 255, 0, 0],
+            [255, 0, 0, 0],
+            [42, 140, 222, 0],
+        ];
+        for (index, color) in colors.iter().enumerate() {
+            let offset = index * 4;
+            bgra[offset..offset + 4].copy_from_slice(color);
+            bgra[32 + offset..36 + offset].copy_from_slice(color);
+        }
+        let mut nv12 = Vec::new();
+        convert_nv12(&bgra, (6, 2), 32, (6, 2), &mut nv12);
+        let expected: Vec<_> = colors.iter().map(|color| luma(color)).collect();
+        assert_eq!(&nv12[..6], expected);
+        assert_eq!(&nv12[6..12], expected);
+        assert_eq!(&nv12[12..], &[128, 128, 90, 240, 240, 110]);
+    }
 
     #[test]
     fn converts_bgra_frame_to_even_nv12_buffer() {

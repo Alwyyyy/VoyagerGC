@@ -1,5 +1,6 @@
 package dev.alwyyyy.voyagergc
 
+import androidx.compose.ui.graphics.asImageBitmap
 import android.content.Context
 import android.content.pm.ActivityInfo
 import android.os.Build
@@ -61,6 +62,7 @@ private data class LibraryGameCard(
     val title: String,
     val tag: String,
     val launchTarget: String,
+    val appId: String = "",
 )
 
 class MainActivity : ComponentActivity() {
@@ -230,10 +232,16 @@ private fun VoyagerCloudApp(
     var selectedMode by remember { mutableStateOf(MobileLaunchMode.PRIVATE_MONITOR_OFF) }
     var requestedFpsCap by remember { mutableIntStateOf(panelHzInt.coerceIn(30, 120)) }
     var requestedResHeight by remember { mutableIntStateOf(720) }
+    var customW by remember { mutableStateOf("1920") }
+    var customH by remember { mutableStateOf("1080") }
+    var phoneDisplay by remember { mutableStateOf(false) }
+    var videoAspect by remember { mutableFloatStateOf(16f / 9f) }
+    val ctx = androidx.compose.ui.platform.LocalContext.current
     var vsyncPacerEnabled by remember { mutableStateOf(false) }
     var showTouchGamepad by remember { mutableStateOf(!hasPhysicalGamepad) }
     var showStatsHud by remember { mutableStateOf(true) }
 
+    val localArt = remember { mutableStateMapOf<String, android.graphics.Bitmap>() }
     var activeGame by remember { mutableStateOf<LibraryGameCard?>(null) }
     var searchQuery by remember { mutableStateOf("") }
     var showAddDialog by remember { mutableStateOf(false) }
@@ -263,12 +271,12 @@ private fun VoyagerCloudApp(
     val games = remember { mutableStateListOf<LibraryGameCard>() }
 
     // Clean Dark + Blue + White console palette
-    val bg = Color(0xFF0A0E17)
-    val surface = Color(0xFF121826)
-    val surfaceElevated = Color(0xFF1B2436)
+    val bg = Color(0xFF081416)
+    val surface = Color(0xFF102327)
+    val surfaceElevated = Color(0xFF193438)
     val border = Color(0xFF26334D)
-    val accent = Color(0xFF3B82F6)
-    val accentInk = Color(0xFFFFFFFF)
+    val accent = Color(0xFF5CE0C5)
+    val accentInk = Color(0xFF082322)
     val greenOk = Color(0xFF60A5FA)
     val muted = Color(0xFF94A3B8)
 
@@ -276,9 +284,21 @@ private fun VoyagerCloudApp(
         onRequestLandscape(view == ConsoleView.IN_GAME || view == ConsoleView.SPLASH_LOADING)
     }
 
+    @Suppress("DEPRECATION")
+    fun phoneSize(): Pair<Int,Int> {
+        val activity=ctx as android.app.Activity
+        val display=if(Build.VERSION.SDK_INT >= 30) activity.display ?: activity.windowManager.defaultDisplay else activity.windowManager.defaultDisplay
+        val mode=display.mode
+        return (maxOf(mode.physicalWidth,mode.physicalHeight).coerceIn(320,3840) and -2) to
+            (minOf(mode.physicalWidth,mode.physicalHeight).coerceIn(180,2160) and -2)
+    }
     fun startStreamNow(handle: Long) {
         val streamFps = requestedFpsCap.coerceIn(30, 120)
-        val (streamW, streamH) = if (requestedResHeight <= 0) {
+        val (streamW, streamH) = if (phoneDisplay) {
+            phoneSize()
+        } else if (requestedResHeight == -1) {
+            customW.toInt() to customH.toInt()
+        } else if (requestedResHeight == 0) {
             negotiatedW to negotiatedH
         } else {
             val h = (requestedResHeight and 1.inv()).coerceIn(360, 1080)
@@ -289,15 +309,26 @@ private fun VoyagerCloudApp(
         }
         videoDecoder.setTargetFrameRate(streamFps, displayRefreshHz)
         videoDecoder.setVsyncPacingEnabled(vsyncPacerEnabled)
-        VoyagerBridge.nativeStartStream(handle, streamW, streamH, streamFps, true)
+        VoyagerBridge.nativeStartStream(handle, streamW, streamH, streamFps, true, phoneDisplay)
     }
 
+    var launchId by remember { mutableStateOf<String?>(null) }
+    fun closeGame() {
+        launchId = null
+        if (nativeLoaded && sessionHandle != 0L) VoyagerBridge.nativeStopStream(sessionHandle)
+        videoDecoder.stopCodec()
+        view = ConsoleView.MAIN
+    }
+    androidx.activity.compose.BackHandler(enabled = view == ConsoleView.IN_GAME || view == ConsoleView.SPLASH_LOADING) { closeGame() }
+
     fun launchSelectedGame(game: LibraryGameCard) {
+        launchId = game.id
         activeGame = game
         splashStatus = "Launching ${game.title}..."
         view = ConsoleView.SPLASH_LOADING
         if (nativeLoaded && sessionHandle != 0L) {
-            VoyagerBridge.nativeLaunchGame(sessionHandle, game.id, selectedMode.code)
+            val (width,height) = if(phoneDisplay) phoneSize() else 0 to 0
+            VoyagerBridge.nativeLaunchGame(sessionHandle, game.id, selectedMode.code,width,height)
         }
     }
 
@@ -353,6 +384,14 @@ private fun VoyagerCloudApp(
                 }
             }
 
+            override fun onArtworkJson(json: String) {
+                val obj=JSONObject(json)
+                val bytes=android.util.Base64.decode(obj.getString("jpeg"),android.util.Base64.DEFAULT)
+                android.graphics.BitmapFactory.decodeByteArray(bytes,0,bytes.size)?.let { bmp ->
+                    runOnUi { localArt[obj.getString("id")]=bmp }
+                }
+            }
+
             override fun onLibraryJson(json: String) {
                 runOnUi {
                     try {
@@ -366,6 +405,7 @@ private fun VoyagerCloudApp(
                                     title = obj.optString("title"),
                                     tag = obj.optString("source", "Steam"),
                                     launchTarget = obj.optString("launch_target"),
+                                    appId = obj.optString("app_id"),
                                 ),
                             )
                         }
@@ -377,7 +417,14 @@ private fun VoyagerCloudApp(
             override fun onSessionStateJson(json: String) {
                 runOnUi {
                     try {
+                        if (json == "\"Stopped\"") {
+                            launchId = null
+                            view = ConsoleView.MAIN
+                            return@runOnUi
+                        }
                         val obj = JSONObject(json)
+                        val event = listOf("LaunchingSplash", "WaitingForWindow", "InGame").firstOrNull { obj.has(it) }
+                        if(event == null || obj.getJSONObject(event).optString("game_id") != launchId) return@runOnUi
                         when {
                             obj.has("LaunchingSplash") -> {
                                 splashStatus = obj.getJSONObject("LaunchingSplash").optString("status_text", "Launching...")
@@ -399,8 +446,10 @@ private fun VoyagerCloudApp(
                 }
             }
 
-            override fun onVideoFrame(data: ByteArray, width: Int, height: Int, codecId: Int, isKeyframe: Boolean) {
-                videoDecoder.submitFrame(data, width, height, codecId, isKeyframe)
+            override fun onVideoFrame(data: ByteArray, width: Int, height: Int, codecId: Int, isKeyframe: Boolean): Boolean {
+                val aspect = width.toFloat() / height.coerceAtLeast(1)
+                if (aspect != videoAspect) runOnUi { videoAspect = aspect }
+                return videoDecoder.submitFrame(data, width, height, codecId, isKeyframe)
             }
 
             override fun onAudioPcm(samples: ShortArray, sampleRate: Int) {
@@ -608,7 +657,7 @@ private fun VoyagerCloudApp(
                                                         .clip(RoundedCornerShape(16.dp))
                                                         .background(
                                                             Brush.linearGradient(
-                                                                listOf(Color(0xFF1E3A8A), Color(0xFF141E33), Color(0xFF0A0E17)),
+                                                                listOf(Color(0xFF1E3A8A), Color(0xFF141E33), Color(0xFF081416)),
                                                             ),
                                                         )
                                                         .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
@@ -618,8 +667,9 @@ private fun VoyagerCloudApp(
                                                         }
                                                         .padding(20.dp),
                                                 ) {
+                                                    GameCover(featured.appId,localArt[featured.id],Modifier.matchParentSize())
                                                     Column(
-                                                        modifier = Modifier.align(Alignment.BottomStart),
+                                                        modifier = Modifier.align(Alignment.BottomStart).background(Color.Black.copy(alpha=.72f)).padding(10.dp),
                                                         verticalArrangement = Arrangement.spacedBy(8.dp),
                                                     ) {
                                                         Text(
@@ -753,6 +803,7 @@ private fun VoyagerCloudApp(
                                                             fontSize = 30.sp,
                                                             fontWeight = FontWeight.ExtraBold,
                                                         )
+                                                        GameCover(game.appId, localArt[game.id], Modifier.fillMaxSize())
                                                     }
                                                     Column(modifier = Modifier.padding(12.dp)) {
                                                         Text(
@@ -867,9 +918,24 @@ private fun VoyagerCloudApp(
                                             }
                                         }
 
-                                        Text("Resolution (Share Screen)", color = muted, fontSize = 12.sp)
+                                        Text("Stream resolution", color = muted, fontSize = 12.sp)
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Switch(checked = phoneDisplay, onCheckedChange = { phoneDisplay = it })
+                                            Text(" Match phone display", color = Color.White)
+                                        }
+                                        if (!phoneDisplay) {
+                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                OutlinedTextField(customW, {customW=it; if(requestedResHeight==-1) requestedResHeight=0}, label={Text("Width")}, singleLine=true, modifier=Modifier.weight(1f))
+                                                OutlinedTextField(customH, {customH=it; if(requestedResHeight==-1) requestedResHeight=0}, label={Text("Height")}, singleLine=true, modifier=Modifier.weight(1f))
+                                            }
+                                            val w = customW.toIntOrNull()
+                                            val h = customH.toIntOrNull()
+                                            TextButton(onClick={requestedResHeight=-1}, enabled=w!=null && h!=null && w in 320..3840 && h in 180..2160 && w%2==0 && h%2==0) {
+                                                Text(if(requestedResHeight==-1) "Custom size selected" else "Apply custom size")
+                                            }
+                                        }
                                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            listOf(0 to "Auto", 540 to "540p", 720 to "720p", 900 to "900p", 1080 to "1080p").forEach { (resH, label) ->
+                                            listOf(0 to "Auto", 720 to "720p", 1080 to "1080p").forEach { (resH, label) ->
                                                 val active = requestedResHeight == resH
                                                 Box(
                                                     modifier = Modifier
@@ -1078,14 +1144,15 @@ private fun VoyagerCloudApp(
                                 .clip(RoundedCornerShape(16.dp))
                                 .background(
                                     Brush.linearGradient(
-                                        listOf(Color(0xFF1E3A8A), Color(0xFF141E33), Color(0xFF0A0E17)),
+                                        listOf(Color(0xFF1E3A8A), Color(0xFF141E33), Color(0xFF081416)),
                                     ),
                                 )
                                 .border(1.dp, border, RoundedCornerShape(16.dp))
                                 .padding(20.dp),
                             contentAlignment = Alignment.BottomStart,
                         ) {
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            GameCover(game.appId, localArt[game.id], Modifier.matchParentSize())
+                            Column(Modifier.background(Color.Black.copy(alpha=.72f)).padding(10.dp),verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(game.title, color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold)
                                 Text(
                                     text = "${negotiatedW}x${negotiatedH} • ${negotiatedFps}Hz • ${if (vsyncPacerEnabled) "VSync Pacer" else "Raw"}",
@@ -1163,7 +1230,7 @@ private fun VoyagerCloudApp(
                         ) {
                             Text("Open Stream Now", fontWeight = FontWeight.Bold)
                         }
-                        OutlinedButton(onClick = { view = ConsoleView.MAIN }) {
+                        OutlinedButton(onClick = { closeGame() }) {
                             Text("Cancel")
                         }
                     }
@@ -1173,7 +1240,7 @@ private fun VoyagerCloudApp(
             ConsoleView.IN_GAME -> {
                 Box(modifier = Modifier.fillMaxSize()) {
                     AndroidView(
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = if(phoneDisplay) Modifier.align(Alignment.Center).aspectRatio(videoAspect) else Modifier.fillMaxSize(),
                         factory = { ctx ->
                             SurfaceView(ctx).apply {
                                 holder.addCallback(object : SurfaceHolder.Callback {
@@ -1267,11 +1334,7 @@ private fun VoyagerCloudApp(
                                     .background(Color(0xCC991B1B), RoundedCornerShape(6.dp))
                                     .border(1.dp, Color(0xFFEF4444), RoundedCornerShape(6.dp))
                                     .clickable {
-                                        if (nativeLoaded && sessionHandle != 0L) {
-                                            VoyagerBridge.nativeStopStream(sessionHandle)
-                                        }
-                                        videoDecoder.stopCodec()
-                                        view = ConsoleView.MAIN
+                                        closeGame()
                                     }
                                     .padding(horizontal = 10.dp, vertical = 6.dp),
                             ) {
@@ -1402,4 +1465,25 @@ private fun VoyagerCloudApp(
             )
         }
     }
+}
+
+private val covers = android.util.LruCache<String, android.graphics.Bitmap>(12)
+@Composable
+private fun GameCover(appId: String, local: android.graphics.Bitmap?, modifier: Modifier) {
+    if(local != null) {
+        androidx.compose.foundation.Image(local.asImageBitmap(),null,modifier,contentScale=androidx.compose.ui.layout.ContentScale.Crop)
+        return
+    }
+    if (!appId.matches(Regex("[0-9]+"))) return
+    val bitmap by produceState<android.graphics.Bitmap?>(covers.get(appId), appId) {
+        value = covers.get(appId) ?: kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                val c = java.net.URL("https://cdn.akamai.steamstatic.com/steam/apps/$appId/header.jpg").openConnection()
+                c.connectTimeout=3000
+                c.readTimeout=4000
+                c.getInputStream().use {android.graphics.BitmapFactory.decodeStream(it)}?.also {covers.put(appId,it)}
+            }.getOrNull()
+        }
+    }
+    bitmap?.let { androidx.compose.foundation.Image(it.asImageBitmap(), null, modifier, contentScale=androidx.compose.ui.layout.ContentScale.Crop) }
 }

@@ -1,0 +1,453 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" /><title>Voyager | Player</title
+  ><style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      background: #091719;
+      color: #e7f4ef;
+      font:
+        16px "Segoe UI",
+        sans-serif;
+      display: grid;
+      grid-template-columns: 210px 1fr;
+      min-height: 100vh;
+    }
+    aside {
+      padding: 40px 24px;
+      border-right: 1px solid #31514e;
+    }
+    strong {
+      letter-spacing: 0.18em;
+    }
+    aside p {
+      color: #92bcb5;
+    }
+    main {
+      padding: 5vw;
+    }
+    header {
+      padding: 4vw;
+      border-radius: 20px;
+      background:
+        radial-gradient(at top right, #36766b, transparent 60%), #183638;
+      background-size: cover;
+      background-position: center;
+    }
+    h1 {
+      font-size: clamp(36px, 5vw, 76px);
+      margin: 8px 0 22px;
+    }
+    button,
+    input {
+      font: inherit;
+      border-radius: 8px;
+      padding: 12px;
+      border: 1px solid #42655e;
+    }
+    input {
+      background: #112729;
+      color: white;
+    }
+    button {
+      background: #82e1c2;
+      color: #102624;
+      cursor: pointer;
+    }
+    #grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(185px, 1fr));
+      gap: 16px;
+      margin-top: 20px;
+    }
+    .card {
+      padding: 0;
+      overflow: hidden;
+      text-align: left;
+      background: #152b2b;
+      color: white;
+    }
+    .art {
+      height: 110px;
+      background: linear-gradient(135deg, #265956, #1e2844);
+      background-size: cover;
+      background-position: center;
+      display: grid;
+      place-items: center;
+      font-size: 32px;
+    }
+    .card span {
+      display: block;
+      padding: 14px;
+    }
+    dialog {
+      width: 94vw;
+      max-width: none;
+      background: #071416;
+      color: white;
+      text-align: center;
+      border: 0;
+    }
+    #screen {
+      width: 100%;
+      max-height: 80vh;
+      object-fit: contain;
+    }
+    small {
+      color: #99c4ba;
+    }
+    nav {
+      border-top: 1px solid #31514e;
+      margin-top: 2rem;
+      padding-top: 1rem;
+    }
+    nav a,
+    nav button {
+      color: #e7f4ef;
+      display: block;
+      text-decoration: none;
+      padding: 10px 0;
+    }
+    nav button {
+      background: none;
+      border: 0;
+      text-align: left;
+    }
+    #video {
+      width: 100%;
+      max-height: 76vh;
+      object-fit: contain;
+    }
+    #recent small {
+      display: block;
+      margin-top: 18px;
+    }
+    button:focus-visible,
+    input:focus-visible,
+    a:focus-visible {
+      outline: 3px solid #82e1c2;
+    }
+    @media (max-width: 700px) {
+      body {
+        display: block;
+      }
+      aside {
+        padding: 16px 5vw;
+      }
+      aside p,
+      aside nav {
+        display: inline-block;
+        margin: 0 0 0 12px;
+        border: 0;
+        padding: 0;
+      }
+      #recent {
+        display: none;
+      }
+    }
+  </style>
+  <aside>
+    <strong>VOYAGER</strong>
+    <p>Desktop player</p>
+    <small id="host"></small>
+    <nav aria-label="Player navigation">
+      <a href="#library">Library</a>
+      <div id="recent"></div>
+    </nav>
+  </aside>
+  <main>
+    <header id="hero">
+      <small>GAME LIBRARY</small>
+      <h1 id="title">Your games</h1>
+      <form id="pair">
+        <input
+          required
+          type="password"
+          id="ticket"
+          placeholder="Pairing ticket"
+          aria-label="Pairing ticket"
+        /><button>Connect to PC</button>
+      </form>
+      <div id="status" role="status"></div>
+    </header>
+    <h2 id="library">Library</h2>
+    <input id="search" placeholder="Search your games" />
+    <div id="grid"></div>
+  </main>
+  <dialog id="stage">
+    <p id="playing"></p>
+    <canvas hidden id="video"></canvas
+    ><img id="screen" alt="Game stream" /><br /><button id="exit">
+      Close game
+    </button>
+  </dialog>
+  <script>
+    const $ = (id) => document.getElementById(id);
+    let ws,
+      games = [],
+      url = "",
+      audio,
+      next = 0;
+    let decoder,
+      needsKey = true;
+    function resetDecoder() {
+      if (decoder && decoder.state !== "closed") decoder.close();
+      decoder = null;
+      needsKey = true;
+    }
+    function decodeVideo(bytes) {
+      const key = bytes[0] === 2;
+      if (!decoder || decoder.decodeQueueSize > 3) {
+        resetDecoder();
+        if (!key) {
+          ws.send(JSON.stringify({ keyframe: true }));
+          return;
+        }
+        let codec = "avc1.42E01F";
+        for (let i = 2; i + 4 < bytes.length; i++) {
+          if (
+            bytes[i - 2] === 0 &&
+            bytes[i - 1] === 0 &&
+            bytes[i] === 1 &&
+            (bytes[i + 1] & 31) === 7
+          ) {
+            codec =
+              "avc1." +
+              Array.from(bytes.subarray(i + 2, i + 5), (b) =>
+                b.toString(16).padStart(2, "0"),
+              ).join("");
+            break;
+          }
+        }
+        decoder = new VideoDecoder({
+          output(frame) {
+            try {
+              const canvas = $("video");
+              canvas.hidden = false;
+              $("screen").hidden = true;
+              if (
+                canvas.width !== frame.displayWidth ||
+                canvas.height !== frame.displayHeight
+              ) {
+                canvas.width = frame.displayWidth;
+                canvas.height = frame.displayHeight;
+              }
+              canvas.getContext("2d").drawImage(frame, 0, 0);
+            } finally {
+              frame.close();
+            }
+          },
+          error() {
+            resetDecoder();
+            ws.send(JSON.stringify({ fallback: true }));
+          },
+        });
+        decoder.configure({ codec, optimizeForLatency: true });
+      }
+      if (needsKey && !key) return;
+      needsKey = false;
+      decoder.decode(
+        new EncodedVideoChunk({
+          type: key ? "key" : "delta",
+          timestamp: Math.round(performance.now() * 1000),
+          data: bytes.subarray(1),
+        }),
+      );
+    }
+    let recent = [];
+    try {
+      recent = JSON.parse(localStorage.getItem("voyager-recent") || "[]");
+    } catch {}
+    function play(g) {
+      recent = [g.id, ...recent.filter((id) => id !== g.id)].slice(0, 4);
+      localStorage.setItem("voyager-recent", JSON.stringify(recent));
+      audio ??= new AudioContext();
+      audio.resume();
+      $("playing").textContent = g.title;
+      $("stage").showModal();
+      ws.send(JSON.stringify({ play: g.id }));
+      render();
+    }
+    const localArt = new Map();
+    const art = (g) =>
+      localArt.get(g.id) ||
+      (/^[0-9]+$/.test(g.app_id)
+        ? "https://cdn.akamai.steamstatic.com/steam/apps/" +
+          g.app_id +
+          "/header.jpg"
+        : "");
+    function render() {
+      $("recent").replaceChildren();
+      for (const id of recent) {
+        const game = games.find((g) => g.id === id);
+        if (!game) continue;
+        if (!$("recent").firstChild) {
+          const label = document.createElement("small");
+          label.textContent = "Recently played";
+          $("recent").append(label);
+        }
+        const button = document.createElement("button");
+        button.textContent = game.title;
+        button.onclick = () => play(game);
+        $("recent").append(button);
+      }
+      if (games.length) {
+        const feature = games.find((g) => g.id === recent[0]) || games[0];
+        $("title").textContent = feature.title;
+        if (art(feature))
+          $("hero").style.backgroundImage =
+            "linear-gradient(90deg,#091719ef,transparent),url(" +
+            art(feature) +
+            ")";
+      }
+      $("grid").replaceChildren();
+      for (const g of games.filter((g) =>
+        g.title.toLowerCase().includes($("search").value.toLowerCase()),
+      )) {
+        const card = document.createElement("button"),
+          cover = document.createElement("div"),
+          name = document.createElement("span");
+        card.className = "card";
+        cover.className = "art";
+        cover.textContent = g.title.slice(0, 2);
+        if (art(g)) {
+          let img = new Image();
+          img.onload = () => {
+            cover.textContent = "";
+            cover.style.backgroundImage = "url(" + img.src + ")";
+          };
+          img.src = art(g);
+        }
+        name.textContent = g.title;
+        card.append(cover, name);
+        card.onclick = () => play(g);
+        $("grid").append(card);
+      }
+    }
+    $("search").oninput = render;
+    $("exit").onclick = () => $("stage").close();
+    $("stage").onclose = () => {
+      if (ws.readyState === 1) ws.send('{"stop":true}');
+      resetDecoder();
+      $("video").hidden = true;
+      $("screen").removeAttribute("src");
+    };
+    $("pair").onsubmit = (e) => {
+      e.preventDefault();
+      if (ws?.readyState === 1) return;
+      ws = new WebSocket("ws://127.0.0.1:WS_PORT");
+      ws.binaryType = "arraybuffer";
+      ws.onopen = () =>
+        ws.send(
+          JSON.stringify({
+            token: location.pathname.slice(1),
+            h264: typeof VideoDecoder !== "undefined",
+            ticket: $("ticket").value.trim(),
+          }),
+        );
+      ws.onclose = () => {
+        $("pair").hidden = false;
+        games = [];
+        render();
+        $("stage").close();
+        $("status").textContent ||= "Disconnected";
+      };
+      ws.onmessage = (e) => {
+        if (typeof e.data === "string") {
+          const m = JSON.parse(e.data);
+          if (m.cover) {
+            localArt.set(m.cover, "data:image/jpeg;base64," + m.jpeg);
+            render();
+            return;
+          }
+          if (m.error) {
+            $("status").textContent = m.error;
+            return;
+          }
+          games = m.games;
+          $("host").textContent = m.host;
+          $("pair").hidden = true;
+          $("status").textContent = "";
+          if (games.length) {
+            $("title").textContent = games[0].title;
+            if (art(games[0]))
+              $("hero").style.backgroundImage =
+                "linear-gradient(90deg,#091719ef,transparent),url(" +
+                art(games[0]) +
+                ")";
+          }
+          render();
+          return;
+        }
+        if (!$("stage").open) return;
+        const v = new DataView(e.data);
+        if (v.getUint8(0) === 0) {
+          let n = (v.byteLength - 5) >> 2;
+          if (!n || next > audio.currentTime + 0.12) return;
+          const b = audio.createBuffer(2, n, v.getUint32(1, true));
+          for (let c = 0; c < 2; c++) {
+            let a = b.getChannelData(c);
+            for (let i = 0; i < n; i++)
+              a[i] = v.getInt16(5 + i * 4 + c * 2, true) / 32768;
+          }
+          const s = audio.createBufferSource();
+          s.buffer = b;
+          s.connect(audio.destination);
+          next = Math.max(audio.currentTime, next);
+          s.start(next);
+          next += b.duration;
+          return;
+        }
+        if (v.getUint8(0) === 1 || v.getUint8(0) === 2) {
+          try {
+            decodeVideo(new Uint8Array(e.data));
+          } catch {
+            resetDecoder();
+            ws.send(JSON.stringify({ fallback: true }));
+          }
+          return;
+        }
+        $("video").hidden = true;
+        $("screen").hidden = false;
+        const old = url;
+        url = URL.createObjectURL(new Blob([e.data], { type: "image/jpeg" }));
+        $("screen").src = url;
+        if (old) URL.revokeObjectURL(old);
+      };
+    };
+    let last = "";
+    function poll() {
+      if ($("stage").open && ws.readyState === 1) {
+        const g = navigator.getGamepads()[0],
+          b = g?.buttons || [],
+          a = g?.axes || [],
+          bits = [
+            4096, 8192, 16384, 32768, 256, 512, 0, 0, 32, 16, 64, 128, 1, 2, 4,
+            8,
+          ];
+        const pad = {
+          buttons_mask: bits.reduce(
+            (m, k, i) => m | (b[i]?.pressed ? k : 0),
+            0,
+          ),
+          left_trigger: Math.round((b[6]?.value || 0) * 255),
+          right_trigger: Math.round((b[7]?.value || 0) * 255),
+          left_stick_x: Math.round((a[0] || 0) * 32767),
+          left_stick_y: Math.round(-(a[1] || 0) * 32767),
+          right_stick_x: Math.round((a[2] || 0) * 32767),
+          right_stick_y: Math.round(-(a[3] || 0) * 32767),
+        };
+        const msg = JSON.stringify({ pad });
+        if (last !== msg) {
+          ws.send(msg);
+          last = msg;
+        }
+      }
+      requestAnimationFrame(poll);
+    }
+    poll();
+  </script>
+</html>

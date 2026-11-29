@@ -17,9 +17,10 @@ interface VoyagerSessionCallback {
     fun onConnected(hostName: String, encoderBackend: String, path: String, width: Int, height: Int, fps: Int)
     fun onError(message: String)
     fun onStatusNote(message: String)
+    fun onArtworkJson(json: String)
     fun onLibraryJson(json: String)
     fun onSessionStateJson(json: String)
-    fun onVideoFrame(data: ByteArray, width: Int, height: Int, codecId: Int, isKeyframe: Boolean)
+    fun onVideoFrame(data: ByteArray, width: Int, height: Int, codecId: Int, isKeyframe: Boolean): Boolean
     fun onAudioPcm(samples: ShortArray, sampleRate: Int)
     fun onAbrUpdate(bitrateKbps: Int, fecPercentage: Int)
     fun onFpsTick(fps: Int)
@@ -151,11 +152,11 @@ object VoyagerBridge {
         callback: VoyagerSessionCallback,
     ): Long
 
-    external fun nativeLaunchGame(handle: Long, gameId: String, modeCode: Int)
+    external fun nativeLaunchGame(handle: Long, gameId: String, modeCode: Int, width: Int, height: Int)
 
     external fun nativeAddManualGame(handle: Long, title: String, exePath: String)
 
-    external fun nativeStartStream(handle: Long, width: Int, height: Int, fps: Int, preferH264: Boolean)
+    external fun nativeStartStream(handle: Long, width: Int, height: Int, fps: Int, preferH264: Boolean, phone: Boolean)
 
     external fun nativeStopStream(handle: Long)
 

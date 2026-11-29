@@ -14,11 +14,16 @@ use voyager_protocol::pairing::PairingTicket;
 )]
 struct Cli {
     #[command(subcommand)]
-    command: Commands,
+    command: Option<Commands>,
 }
 
 #[derive(Subcommand)]
 enum Commands {
+    /// Open the Voyager desktop player.
+    Player {
+        #[arg(long)]
+        no_browser: bool,
+    },
     /// Connect to a running Voyager GC host via its voyager://v1/... pairing ticket
     Connect {
         #[arg(long)]
@@ -39,7 +44,13 @@ enum Commands {
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
-    match cli.command {
+    match cli
+        .command
+        .unwrap_or(Commands::Player { no_browser: false })
+    {
+        Commands::Player { no_browser } => {
+            return voyager_client_core::player::run(no_browser).await
+        }
         Commands::Connect {
             ticket,
             height,
@@ -100,8 +111,15 @@ async fn main() -> Result<()> {
                 } else {
                     VideoCodecFormat::H264AnnexB
                 };
+                let target = client.negotiated;
                 let report = client
-                    .run_live_stream_benchmark(1280, 720, 30, stream_frames, req_codec)
+                    .run_live_stream_benchmark(
+                        u16::try_from(target.width)?,
+                        u16::try_from(target.height)?,
+                        u8::try_from(target.fps)?,
+                        stream_frames,
+                        req_codec,
+                    )
                     .await?;
                 println!("\n=== Live Encrypted Video + WASAPI Audio + XOR-FEC Benchmark ===");
                 println!("Active Codec      : {:?}", report.codec);

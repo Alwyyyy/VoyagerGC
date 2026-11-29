@@ -90,7 +90,6 @@ pub fn packetize_video_frame(
     };
 
     let mut chunks = Vec::with_capacity(data_shards + parity_shards);
-    let mut padded_data = Vec::with_capacity(data_shards);
 
     for idx in 0..data_shards {
         let start = idx * shard_size;
@@ -109,18 +108,15 @@ pub fn packetize_video_frame(
             data_shards: data_shards as u16,
             parity_shards: parity_shards as u16,
             frame_byte_len: frame_bytes.len() as u32,
-            payload: buf.clone(),
+            payload: buf,
         });
-        padded_data.push(buf);
     }
 
     for group in 0..parity_shards {
         let mut parity = vec![0u8; shard_size];
-        for (idx, data) in padded_data.iter().enumerate() {
-            if idx % parity_shards == group {
-                for (p, d) in parity.iter_mut().zip(data.iter()) {
-                    *p ^= *d;
-                }
+        for index in (group..data_shards).step_by(parity_shards) {
+            for (dst, src) in parity.iter_mut().zip(&chunks[index].payload) {
+                *dst ^= *src;
             }
         }
         chunks.push(VideoChunkPacket {
@@ -157,44 +153,29 @@ struct PartialFrame {
 }
 
 impl PartialFrame {
-    fn try_recover_with_fec(&mut self) {
-        let p_count = usize::from(self.parity_shards);
-        let d_count = usize::from(self.data_shards);
-        if p_count == 0 || self.data.len() == d_count {
+    fn try_recover_with_fec(&mut self, group: u16) {
+        let Some(parity) = self.parity.get(&group) else {
+            return;
+        };
+        let indices = (usize::from(group)..usize::from(self.data_shards))
+            .step_by(usize::from(self.parity_shards))
+            .map(|idx| idx as u16);
+        let mut missing = indices.clone().filter(|idx| !self.data.contains_key(idx));
+        let Some(target) = missing.next() else {
+            return;
+        };
+        if missing.next().is_some() {
             return;
         }
 
-        for group in 0..p_count {
-            let Some(parity_buf) = self.parity.get(&(group as u16)) else {
-                continue;
-            };
-            let mut missing_idx = None;
-            let mut missing_count = 0usize;
-            for idx in (group..d_count).step_by(p_count) {
-                if !self.data.contains_key(&(idx as u16)) {
-                    missing_idx = Some(idx as u16);
-                    missing_count += 1;
-                }
-            }
-
-            if missing_count == 1 {
-                if let Some(target_idx) = missing_idx {
-                    let mut recovered = parity_buf.clone();
-                    for idx in (group..d_count).step_by(p_count) {
-                        let key = idx as u16;
-                        if key != target_idx {
-                            if let Some(existing) = self.data.get(&key) {
-                                for (r, e) in recovered.iter_mut().zip(existing.iter()) {
-                                    *r ^= *e;
-                                }
-                            }
-                        }
-                    }
-                    self.data.insert(target_idx, recovered);
-                    self.recovered_via_fec += 1;
-                }
+        let mut recovered = parity.clone();
+        for data in indices.filter_map(|idx| self.data.get(&idx)) {
+            for (dst, src) in recovered.iter_mut().zip(data) {
+                *dst ^= *src;
             }
         }
+        self.data.insert(target, recovered);
+        self.recovered_via_fec += 1;
     }
 
     fn is_complete(&self) -> bool {
@@ -250,12 +231,21 @@ impl FrameReassembler {
     }
 
     pub fn push_shard(&mut self, shard: VideoChunkPacket) -> Option<AssembledVideoFrame> {
-        if shard.data_shards == 0 || shard.frame_id <= self.last_completed_frame_id {
+        let shard_size = shard.payload.len();
+        let frame_len = shard.frame_byte_len as usize;
+        if shard.frame_id <= self.last_completed_frame_id
+            || shard_size == 0
+            || shard_size > MAX_VIDEO_CHUNK_PAYLOAD
+            || frame_len == 0
+            || frame_len.div_ceil(shard_size) != usize::from(shard.data_shards)
+            || shard.parity_shards > shard.data_shards
+            || u32::from(shard.shard_index)
+                >= u32::from(shard.data_shards) + u32::from(shard.parity_shards)
+        {
             return None;
         }
 
         let frame_id = shard.frame_id;
-        let shard_size = shard.payload.len();
         let entry = self
             .inflight
             .entry(frame_id)
@@ -274,14 +264,28 @@ impl FrameReassembler {
                 recovered_via_fec: 0,
             });
 
+        if entry.data_shards != shard.data_shards
+            || entry.parity_shards != shard.parity_shards
+            || entry.frame_byte_len != frame_len
+            || entry.shard_size != shard_size
+            || entry.capture_time_us != shard.capture_time_us
+            || entry.codec != shard.codec
+            || entry.width != shard.width
+            || entry.height != shard.height
+            || entry.is_keyframe != shard.is_keyframe
+        {
+            return None;
+        }
         if shard.is_parity() {
-            let group = shard.shard_index.saturating_sub(shard.data_shards);
+            let group = shard.shard_index - shard.data_shards;
             entry.parity.insert(group, shard.payload);
+            entry.try_recover_with_fec(group);
         } else {
             entry.data.insert(shard.shard_index, shard.payload);
+            if shard.parity_shards != 0 && !entry.is_complete() {
+                entry.try_recover_with_fec(shard.shard_index % shard.parity_shards);
+            }
         }
-
-        entry.try_recover_with_fec();
 
         if entry.is_complete() {
             let partial = self.inflight.remove(&frame_id)?;
@@ -291,14 +295,12 @@ impl FrameReassembler {
             self.total_fec_recoveries += assembled.recovered_via_fec as u64;
 
             // Evict any older incomplete frames so decode queues stay minimal.
-            let stale_ids: Vec<u32> = self
+            while self
                 .inflight
-                .keys()
-                .copied()
-                .filter(|&id| id < frame_id)
-                .collect();
-            for stale in stale_ids {
-                self.inflight.remove(&stale);
+                .first_key_value()
+                .is_some_and(|(&id, _)| id < frame_id)
+            {
+                self.inflight.pop_first();
                 self.dropped_incomplete_frames += 1;
             }
             return Some(assembled);
@@ -352,22 +354,29 @@ mod tests {
         assert!(data_count >= 16);
         assert!(parity_count >= 3);
 
-        // Simulate a 3-packet consecutive burst drop (Wi-Fi/Bluetooth 2.4 GHz collision).
-        let mut reassembler = FrameReassembler::new();
-        let mut assembled = None;
-        for shard in shards {
-            if matches!(shard.shard_index, 4..=6) {
-                continue;
+        for parity_first in [false, true] {
+            let mut reassembler = FrameReassembler::new();
+            let mut delivery = shards.clone();
+            if parity_first {
+                delivery.reverse();
             }
-            if let Some(frame) = reassembler.push_shard(shard) {
-                assembled = Some(frame);
+            let frame = delivery
+                .into_iter()
+                .filter(|shard| !matches!(shard.shard_index, 4..=6))
+                .find_map(|shard| reassembler.push_shard(shard))
+                .expect("FEC must reconstruct frame despite three consecutive drops");
+            assert_eq!(frame.data, original);
+            if parity_first {
+                // Parity can also reconstruct delayed data before the original shards arrive.
+                assert!((3..=usize::from(parity_count)).contains(&frame.recovered_via_fec));
+            } else {
+                assert_eq!(frame.recovered_via_fec, 3);
             }
+            assert_eq!(
+                reassembler.total_fec_recoveries(),
+                frame.recovered_via_fec as u64
+            );
         }
-
-        let frame = assembled.expect("FEC must reconstruct frame despite 3 consecutive drops");
-        assert_eq!(frame.data, original);
-        assert_eq!(frame.recovered_via_fec, 3);
-        assert_eq!(reassembler.total_fec_recoveries(), 3);
     }
 
     #[test]

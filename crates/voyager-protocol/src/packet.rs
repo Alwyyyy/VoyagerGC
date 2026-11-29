@@ -107,6 +107,24 @@ pub enum Packet {
         client_time_us: u64,
         host_time_us: u64,
     },
+    RequestKeyframe,
+    PhoneStream {
+        width: u16,
+        height: u16,
+        fps: u8,
+        codec: VideoCodecFormat,
+    },
+    RequestArtwork,
+    Artwork {
+        id: Uuid,
+        jpeg: String,
+    },
+    LaunchOnDisplay {
+        game_id: Uuid,
+        mode: LaunchMode,
+        width: u16,
+        height: u16,
+    },
 }
 
 pub fn encode_packet(packet: &Packet) -> Result<Vec<u8>, WireError> {

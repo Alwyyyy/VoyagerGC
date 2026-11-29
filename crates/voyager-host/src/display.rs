@@ -326,3 +326,53 @@ pub fn is_game_window_ready(title_hint: &str) -> bool {
 pub fn is_game_window_ready(_title_hint: &str) -> bool {
     true
 }
+
+#[derive(Default)]
+pub struct PhoneDisplay {
+    #[cfg(windows)]
+    original: Option<windows_sys::Win32::Graphics::Gdi::DEVMODEW>,
+}
+
+impl PhoneDisplay {
+    pub fn apply(&mut self, width: u16, height: u16) -> (u16, u16) {
+        #[cfg(windows)]
+        unsafe {
+            use windows_sys::Win32::Graphics::Gdi::*;
+            let mut current: DEVMODEW = std::mem::zeroed();
+            current.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
+            if EnumDisplaySettingsW(std::ptr::null(), ENUM_CURRENT_SETTINGS, &mut current) != 0 {
+                let mut requested = current;
+                requested.dmPelsWidth = width.into();
+                requested.dmPelsHeight = height.into();
+                requested.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT;
+                if current.dmPelsWidth == u32::from(width)
+                    && current.dmPelsHeight == u32::from(height)
+                {
+                    return (width, height);
+                }
+                if ChangeDisplaySettingsW(&requested, CDS_FULLSCREEN) == DISP_CHANGE_SUCCESSFUL {
+                    self.original.get_or_insert(current);
+                } else {
+                    let scale = (f64::from(width) / f64::from(current.dmPelsWidth))
+                        .min(f64::from(height) / f64::from(current.dmPelsHeight));
+                    return (
+                        ((f64::from(current.dmPelsWidth) * scale) as u16) & !1,
+                        ((f64::from(current.dmPelsHeight) * scale) as u16) & !1,
+                    );
+                }
+            }
+        }
+        (width, height)
+    }
+}
+
+impl Drop for PhoneDisplay {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        if let Some(original) = self.original.take() {
+            unsafe {
+                windows_sys::Win32::Graphics::Gdi::ChangeDisplaySettingsW(&original, 0);
+            }
+        }
+    }
+}
