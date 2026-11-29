@@ -39,16 +39,14 @@ Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\Voyager GC Host (Open Dashboard)"; Filename: "{app}\voyager-gc-host.exe"; Parameters: "serve --wan"; WorkingDir: "{app}"
-Name: "{group}\Voyager GC Host (Scan Games & Drivers)"; Filename: "{cmd}"; Parameters: "/k """"{app}\voyager-gc-host.exe"" scan --wan"""; WorkingDir: "{app}"
-Name: "{group}\Voyager GC (Restore Displays)"; Filename: "{app}\voyager-gc-host.exe"; Parameters: "restore-displays"; WorkingDir: "{app}"
+Name: "{group}\Voyager GC"; Filename: "{app}\voyager-gc-host.exe"; WorkingDir: "{app}"
 Name: "{group}\{cm:UninstallProgram,Voyager GC}"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\Voyager GC Host"; Filename: "{app}\voyager-gc-host.exe"; Parameters: "serve --wan"; WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{autodesktop}\Voyager GC"; Filename: "{app}\voyager-gc-host.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
 Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""Voyager GC Host (UDP 48900)"""; Flags: runhidden; StatusMsg: "Configuring Windows Firewall..."
 Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""Voyager GC Host (UDP 48900)"" dir=in action=allow protocol=UDP localport=48900-48901 program=""{app}\voyager-gc-host.exe"" enable=yes"; Flags: runhidden; StatusMsg: "Allowing Voyager GC Host UDP ports in Windows Firewall..."
-Filename: "{app}\voyager-gc-host.exe"; Parameters: "serve --wan"; WorkingDir: "{app}"; Description: "Launch Voyager GC Host and open Web Dashboard"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\voyager-gc-host.exe"; WorkingDir: "{app}"; Description: "Launch Voyager GC and open Web Dashboard"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
 Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""Voyager GC Host (UDP 48900)"""; Flags: runhidden; RunOnceId: "RemoveVoyagerFirewallRule"

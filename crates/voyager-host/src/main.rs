@@ -1,3 +1,5 @@
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+
 mod audio;
 mod capture;
 mod config;
@@ -12,7 +14,7 @@ mod tray;
 mod web;
 
 use anyhow::Result;
-use clap::{Parser, Subcommand};
+use clap::Parser;
 use std::collections::VecDeque;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -35,48 +37,21 @@ use voyager_transport::session::{detect_local_ipv4, EncryptedUdpEndpoint};
 #[command(
     name = "voyager-gc-host",
     version,
-    about = "Voyager GC: Deep-Space Personal Game Cloud Host (Rust)"
+    about = "Voyager GC: Personal Game Cloud Host (Web Dashboard + System Tray)"
 )]
-struct Cli {
-    #[command(subcommand)]
-    command: Option<Commands>,
-}
-
-#[derive(Subcommand)]
-enum Commands {
-    /// Scan installed Steam games, GPU encoder, display topology, and optional WAN STUN mapping
-    Scan {
-        /// Probe public RFC 5389 STUN servers to verify WAN P2P reachability
-        #[arg(long)]
-        wan: bool,
-    },
-    /// Add a custom game executable to the Voyager GC library
-    Add {
-        #[arg(long)]
-        title: String,
-        #[arg(long)]
-        exe: String,
-        #[arg(long)]
-        cover: Option<String>,
-    },
-    /// Emergency utility to re-extend and wake physical monitors
-    RestoreDisplays,
-    /// Start the Voyager GC Cloud Host server, Web Dashboard, and System Tray
-    Serve {
-        #[arg(long, default_value_t = DEFAULT_UDP_PORT)]
-        port: u16,
-        /// Localhost TCP port for the Web Dashboard (defaults to 48900)
-        #[arg(long, default_value_t = DEFAULT_UDP_PORT)]
-        web_port: u16,
-        #[arg(long)]
-        name: Option<String>,
-        /// Discover external WAN IP:port via RFC 5389 STUN and embed it into the pairing ticket
-        #[arg(long)]
-        wan: bool,
-        /// Do not open the localhost dashboard automatically in the browser
-        #[arg(long)]
-        no_browser: bool,
-    },
+struct HostArgs {
+    #[arg(long, default_value_t = DEFAULT_UDP_PORT)]
+    port: u16,
+    #[arg(long, default_value_t = DEFAULT_UDP_PORT)]
+    web_port: u16,
+    #[arg(long)]
+    name: Option<String>,
+    /// Disable automatic browser opening on startup
+    #[arg(long)]
+    no_browser: bool,
+    /// Disable WAN STUN P2P discovery (LAN only)
+    #[arg(long)]
+    lan_only: bool,
 }
 
 #[tokio::main]
@@ -88,37 +63,15 @@ async fn main() -> Result<()> {
         )
         .init();
 
-    let cli = Cli::parse();
-    let command = cli.command.unwrap_or(Commands::Serve {
-        port: DEFAULT_UDP_PORT,
-        web_port: DEFAULT_UDP_PORT,
-        name: None,
-        wan: true,
-        no_browser: false,
-    });
-
-    match command {
-        Commands::Scan { wan } => cmd_scan(wan).await?,
-        Commands::Add { title, exe, cover } => cmd_add(title, exe, cover)?,
-        Commands::RestoreDisplays => {
-            let snap = display::capture_display_snapshot();
-            display::restore_physical_displays(
-                display::DisplaySnapshot {
-                    monitor_count: snap.monitor_count.max(2),
-                    ..snap
-                },
-                LaunchMode::PrivateMonitorOff,
-            );
-        }
-        Commands::Serve {
-            port,
-            web_port,
-            name,
-            wan,
-            no_browser,
-        } => cmd_serve(port, web_port, name, wan, no_browser).await?,
-    }
-    Ok(())
+    let args = HostArgs::parse();
+    run_host(
+        args.port,
+        args.web_port,
+        args.name,
+        !args.lan_only,
+        args.no_browser,
+    )
+    .await
 }
 
 fn build_combined_library(custom_games: &[GameEntry]) -> Vec<GameEntry> {
@@ -127,100 +80,27 @@ fn build_combined_library(custom_games: &[GameEntry]) -> Vec<GameEntry> {
     games
 }
 
-async fn cmd_scan(probe_wan: bool) -> Result<()> {
-    let lan_ip = detect_local_ipv4();
-    let cfg = config::load_or_create_config(None, DEFAULT_UDP_PORT, &lan_ip)?;
-    let games = build_combined_library(&cfg.custom_games);
-    let encoder = capture::detect_hardware_encoder();
-    let drivers = capture::detect_installed_drivers();
-    let disp = display::capture_display_snapshot();
-
-    println!("=== Voyager GC Host Audit ===");
-    println!("Host Name      : {}", cfg.host_name);
-    println!("Encoder        : {}", encoder.as_label());
-    println!(
-        "Drivers        : ViGEmBus={}, SudoVDA={}",
-        if drivers.vigem_bus_installed {
-            "READY"
-        } else {
-            "not installed"
-        },
-        if drivers.sudo_vda_installed {
-            "READY"
-        } else {
-            "not installed"
-        }
-    );
-    println!(
-        "Displays       : {} monitor(s) ({}x{})",
-        disp.monitor_count, disp.virtual_width, disp.virtual_height
-    );
-
-    if probe_wan {
-        let bind_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0);
-        if let Ok(ep) = EncryptedUdpEndpoint::bind(bind_addr, [0u8; 32], PeerRole::Host).await {
-            if let Some(wan) = ep.discover_wan_endpoint(Duration::from_millis(1500)).await {
-                println!(
-                    "WAN P2P STUN   : {} (via {}, {:.1} ms)",
-                    wan.mapped_addr, wan.stun_server, wan.rtt_ms
-                );
-            } else {
-                println!("WAN P2P STUN   : unreachable (offline or UDP blocked)");
-            }
-        }
-    }
-
-    println!("Games Detected : {}", games.len());
-    println!();
-    for (idx, g) in games.iter().enumerate() {
-        let cover_tag = if g.cover_path.is_some() {
-            "cover:OK"
-        } else {
-            "cover:none"
-        };
-        println!(
-            "  [{:02}] {} ({:?}, {}) -> {}",
-            idx + 1,
-            g.title,
-            g.source,
-            cover_tag,
-            g.launch_target
-        );
-    }
-    Ok(())
-}
-
-fn cmd_add(title: String, exe: String, cover: Option<String>) -> Result<()> {
-    let lan_ip = detect_local_ipv4();
-    let mut cfg = config::load_or_create_config(None, DEFAULT_UDP_PORT, &lan_ip)?;
-    let working_dir = std::path::Path::new(&exe)
-        .parent()
-        .map(|p| p.to_string_lossy().into_owned());
-
-    let entry = GameEntry {
-        id: Uuid::new_v4(),
-        title: title.clone(),
-        source: GameSource::Manual,
-        app_id: None,
-        launch_target: exe,
-        working_dir,
-        executable_hint: Some(title.clone()),
-        cover_path: cover,
-        profile: GameProfile::default(),
-    };
-    cfg.custom_games.push(entry);
-    config::save_config(&cfg)?;
-    println!("Added '{}' to Voyager GC library.", title);
-    Ok(())
-}
-
-async fn cmd_serve(
+async fn run_host(
     port: u16,
     web_port: u16,
     custom_name: Option<String>,
     enable_wan: bool,
     no_browser: bool,
 ) -> Result<()> {
+    let dashboard_url = format!("http://127.0.0.1:{web_port}");
+
+    // Single-instance check: if the Web Dashboard port is already active, just open it and exit.
+    let web_listener =
+        match TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), web_port)).await {
+            Ok(l) => l,
+            Err(_) => {
+                if !no_browser {
+                    tray::open_dashboard_url(&dashboard_url);
+                }
+                return Ok(());
+            }
+        };
+
     let lan_ip = detect_local_ipv4();
     let mut cfg = config::load_or_create_config(custom_name, port, &lan_ip)?;
     let shared_key = cfg.pairing_ticket.session_key_bytes()?;
@@ -246,7 +126,7 @@ async fn cmd_serve(
         }
     } else {
         cfg.pairing_ticket.wan_endpoint = None;
-        "disabled (pass --wan to enable STUN P2P)".into()
+        "disabled (LAN only)".into()
     };
 
     let beacon_payload = LanBeaconPayload {
@@ -256,23 +136,7 @@ async fn cmd_serve(
     };
     tokio::spawn(run_lan_beacon(beacon_payload));
 
-    let ticket_uri = cfg.pairing_ticket.encode_uri()?;
-    let qr_art = cfg.pairing_ticket.render_terminal_qr()?;
     let initial_games = build_combined_library(&cfg.custom_games);
-    let initial_games_count = initial_games.len();
-    let host_name_banner = cfg.host_name.clone();
-
-    let web_listener =
-        match TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), web_port)).await {
-            Ok(l) => l,
-            Err(err) => {
-                warn!(
-                    "Port {} busy for Web Dashboard ({}), binding ephemeral localhost port",
-                    web_port, err
-                );
-                TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0)).await?
-            }
-        };
     let actual_web_port = web_listener.local_addr()?.port();
     let dashboard_url = format!("http://127.0.0.1:{actual_web_port}");
 
@@ -285,7 +149,7 @@ async fn cmd_serve(
         lan_ip: lan_ip.clone(),
         udp_port: port,
         web_port: actual_web_port,
-        wan_summary: Mutex::new(wan_summary.clone()),
+        wan_summary: Mutex::new(wan_summary),
         stream_active: Arc::new(AtomicBool::new(false)),
         stream_generation: Arc::new(AtomicU64::new(0)),
         idr_requested: Arc::new(AtomicBool::new(false)),
@@ -321,38 +185,6 @@ async fn cmd_serve(
     if !no_browser {
         tray::open_dashboard_url(&dashboard_url);
     }
-
-    println!("============================================================");
-    println!("  Voyager GC Host: Personal Game Cloud Engine");
-    println!("============================================================");
-    println!("Host      : {}", host_name_banner);
-    println!("Dashboard : {} (Localhost Web UI)", dashboard_url);
-    println!("LAN UDP   : {}:{} (1-Port Encrypted UDP)", lan_ip, port);
-    println!("WAN P2P   : {}", wan_summary);
-    println!("Encoder   : {}", encoder.as_label());
-    println!(
-        "Drivers   : ViGEmBus={}, SudoVDA={}",
-        drivers.vigem_bus_installed, drivers.sudo_vda_installed
-    );
-    if !drivers.vigem_bus_installed || !drivers.sudo_vda_installed {
-        println!();
-        println!("[SETUP NOTICE] Recommended Windows drivers missing:");
-        if !drivers.vigem_bus_installed {
-            println!("  - ViGEmBus (Virtual Xbox Gamepad): https://github.com/nefarius/ViGEmBus/releases");
-            println!("    Without ViGEmBus, controller / touch gamepad input from your phone will not work.");
-        }
-        if !drivers.sudo_vda_installed {
-            println!(
-                "  - SudoVDA (Virtual Display): https://github.com/ClassicOldSong/Apollo/releases"
-            );
-            println!("    Optional: needed for Private (Monitor Off) & Ghost modes. Desktop Mirror still works.");
-        }
-        println!();
-    }
-    println!("Games     : {} title(s) ready", initial_games_count);
-    println!("\nScan QR Code from Voyager GC Mobile App (or open Dashboard):\n{qr_art}");
-    println!("Ticket URI:\n{ticket_uri}\n");
-    println!("Press Ctrl+C or use the Windows System Tray icon to stop safely.");
 
     let ep_loop = Arc::clone(&endpoint);
     let state_loop = Arc::clone(&state);

@@ -1,6 +1,6 @@
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use ed25519_dalek::SigningKey;
-use qrcode::{render::svg, render::unicode, QrCode};
+use qrcode::{render::svg, render::unicode, EcLevel, QrCode};
 use rand::rngs::OsRng;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
@@ -101,12 +101,13 @@ impl PairingTicket {
 
     pub fn render_svg_qr(&self) -> Result<String, PairingError> {
         let uri = self.encode_uri()?;
-        let code =
-            QrCode::new(uri.as_bytes()).map_err(|e| PairingError::QrRender(e.to_string()))?;
+        // Use EcLevel::L so the QR modules stay large and crisp for fast mobile camera scanning.
+        let code = QrCode::with_error_correction_level(uri.as_bytes(), EcLevel::L)
+            .map_err(|e| PairingError::QrRender(e.to_string()))?;
         let rendered = code
             .render::<svg::Color>()
-            .min_dimensions(240, 240)
-            .dark_color(svg::Color("#0D1014"))
+            .min_dimensions(280, 280)
+            .dark_color(svg::Color("#000000"))
             .light_color(svg::Color("#FFFFFF"))
             .quiet_zone(true)
             .build();
