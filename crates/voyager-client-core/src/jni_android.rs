@@ -557,7 +557,7 @@ pub extern "system" fn Java_dev_alwyyyy_voyagergc_VoyagerBridge_nativeStartSessi
                                     awaiting_keyframe = codec_id == 0 || !accepted;
                                 }
                                 if codec_id != 0 && awaiting_keyframe
-                                    && last_keyframe_request.is_none_or(|last| last.elapsed() >= Duration::from_millis(150))
+                                    && last_keyframe_request.is_none_or(|last| last.elapsed() >= Duration::from_millis(100))
                                 {
                                     last_keyframe_request = Some(tokio::time::Instant::now());
                                     send_active_packet(&endpoint, udp_peer, relay_conn.as_ref(), &Packet::RequestKeyframe).await;

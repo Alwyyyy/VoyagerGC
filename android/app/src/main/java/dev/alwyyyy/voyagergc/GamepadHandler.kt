@@ -23,7 +23,16 @@ class GamepadHandler(
     private val onInputChanged: (MobileGamepadState) -> Unit,
 ) {
     private val state = MobileGamepadState()
+    private var lastSentState: MobileGamepadState? = null
     private val deadzone = 0.08f
+
+    private fun emitIfChanged() {
+        val snapshot = state.copy()
+        if (snapshot != lastSentState) {
+            lastSentState = snapshot
+            onInputChanged(snapshot)
+        }
+    }
 
     fun handleKeyEvent(event: KeyEvent): Boolean {
         if (!isGamepadSource(event)) return false
@@ -35,7 +44,7 @@ class GamepadHandler(
         } else {
             state.buttonsMask and bit.inv()
         }
-        onInputChanged(state.copy())
+        emitIfChanged()
         return true
     }
 
@@ -74,7 +83,7 @@ class GamepadHandler(
         if (hatX > 0.5f) mask = mask or 0x0008
         state.buttonsMask = mask
 
-        onInputChanged(state.copy())
+        emitIfChanged()
         return true
     }
 

@@ -11,6 +11,8 @@ pub struct DxgiDesktopCapturer {
     width: u32,
     height: u32,
     cached_size: Option<(usize, usize)>,
+    col_lut: Vec<usize>,
+    col_lut_key: (usize, usize),
 }
 
 #[cfg(windows)]
@@ -61,6 +63,8 @@ impl DxgiDesktopCapturer {
                 width,
                 height,
                 cached_size: None,
+                col_lut: Vec::new(),
+                col_lut_key: (0, 0),
             })
         }
     }
@@ -135,11 +139,22 @@ impl DxgiDesktopCapturer {
                 let pitch = mapped.RowPitch as usize;
                 let len = (self.height as usize - 1) * pitch + self.width as usize * 4;
                 let pixels = std::slice::from_raw_parts(mapped.pData.cast::<u8>(), len);
-                convert_nv12(
+                let src_w = self.width as usize;
+                let dw = width & !1;
+                if src_w != dw && self.col_lut_key != (src_w, dw) {
+                    self.col_lut.clear();
+                    self.col_lut.extend((0..dw).map(|x| (x * src_w / dw) * 4));
+                    self.col_lut_key = (src_w, dw);
+                } else if src_w == dw {
+                    self.col_lut.clear();
+                    self.col_lut_key = (src_w, dw);
+                }
+                convert_nv12_with_lut(
                     pixels,
-                    (self.width as usize, self.height as usize),
+                    (src_w, self.height as usize),
                     pitch,
                     (width, height),
+                    &self.col_lut,
                     out,
                 );
                 self.context.Unmap(staging, 0);
@@ -175,6 +190,31 @@ fn convert_nv12(
     out_nv12: &mut Vec<u8>,
 ) {
     let dw = dst_w & !1;
+    let columns: Vec<usize> = if src_w == dw {
+        Vec::new()
+    } else {
+        (0..dw).map(|x| (x * src_w / dw) * 4).collect()
+    };
+    convert_nv12_with_lut(
+        bgra,
+        (src_w, src_h),
+        pitch,
+        (dst_w, dst_h),
+        &columns,
+        out_nv12,
+    );
+}
+
+#[cfg(any(windows, test))]
+fn convert_nv12_with_lut(
+    bgra: &[u8],
+    (src_w, src_h): (usize, usize),
+    pitch: usize,
+    (dst_w, dst_h): (usize, usize),
+    columns: &[usize],
+    out_nv12: &mut Vec<u8>,
+) {
+    let dw = dst_w & !1;
     let dh = dst_h & !1;
     if dw == 0
         || dh == 0
@@ -189,11 +229,6 @@ fn convert_nv12(
     out_nv12.resize(y_plane_len + uv_plane_len, 128);
 
     let (y_plane, uv_plane) = out_nv12.split_at_mut(y_plane_len);
-    let columns: Vec<usize> = if src_w == dw {
-        Vec::new()
-    } else {
-        (0..dw).map(|x| (x * src_w / dw) * 4).collect()
-    };
     let rows = (0..dh).map(|y| {
         let start = (y * src_h / dh) * pitch;
         &bgra[start..start + src_w * 4]
@@ -208,13 +243,27 @@ fn convert_nv12(
         }
     }
     for (src, dst) in rows.step_by(2).zip(uv_plane.chunks_exact_mut(dw)) {
-        for (x, uv) in dst.as_chunks_mut::<2>().0.iter_mut().enumerate() {
-            let offset = columns.get(x * 2).copied().unwrap_or(x * 8);
-            let b = i32::from(src[offset]);
-            let g = i32::from(src[offset + 1]);
-            let r = i32::from(src[offset + 2]);
-            uv[0] = (((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128) as u8;
-            uv[1] = (((112 * r - 94 * g - 18 * b + 128) >> 8) + 128) as u8;
+        if columns.is_empty() {
+            for (x, uv) in dst.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+                let offset = x * 8;
+                let b = i32::from(src[offset]);
+                let g = i32::from(src[offset + 1]);
+                let r = i32::from(src[offset + 2]);
+                uv[0] = (((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128) as u8;
+                uv[1] = (((112 * r - 94 * g - 18 * b + 128) >> 8) + 128) as u8;
+            }
+        } else {
+            for (&offset, uv) in columns
+                .iter()
+                .step_by(2)
+                .zip(dst.as_chunks_mut::<2>().0.iter_mut())
+            {
+                let b = i32::from(src[offset]);
+                let g = i32::from(src[offset + 1]);
+                let r = i32::from(src[offset + 2]);
+                uv[0] = (((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128) as u8;
+                uv[1] = (((112 * r - 94 * g - 18 * b + 128) >> 8) + 128) as u8;
+            }
         }
     }
 }

@@ -31,10 +31,11 @@ impl EncryptedUdpEndpoint {
         role: PeerRole,
     ) -> Result<Self, TransportError> {
         let socket = UdpSocket::bind(bind_addr).await?;
-        // Leave headroom for a burst of shards from a large keyframe.
-        if role == PeerRole::Client {
-            let _ = socket2::SockRef::from(&socket).set_recv_buffer_size(1024 * 1024);
-        }
+        // Leave headroom for a burst of shards from a large keyframe on both Host and Client.
+        let sock_ref = socket2::SockRef::from(&socket);
+        let _ = sock_ref.set_send_buffer_size(2 * 1024 * 1024);
+        let _ = sock_ref.set_recv_buffer_size(2 * 1024 * 1024);
+        let _ = role;
         Ok(Self {
             socket,
             cipher: SessionCipher::new(shared_key, role),

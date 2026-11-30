@@ -105,7 +105,9 @@ fn spawn_launch_target(game: &GameEntry) -> Result<Option<std::process::Child>> 
 pub struct SessionGame {
     pub id: uuid::Uuid,
     child: Option<std::process::Child>,
+    #[cfg_attr(not(windows), allow(dead_code))]
     steam_dir: Option<String>,
+    #[cfg_attr(not(windows), allow(dead_code))]
     started: std::time::SystemTime,
 }
 

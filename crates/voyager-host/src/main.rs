@@ -817,11 +817,43 @@ async fn send_stream_media(
     }
 }
 
+#[cfg(windows)]
+struct HighResTimerGuard;
+
+#[cfg(windows)]
+impl HighResTimerGuard {
+    fn new() -> Self {
+        #[link(name = "winmm")]
+        extern "system" {
+            fn timeBeginPeriod(u_period: u32) -> u32;
+        }
+        unsafe {
+            let _ = timeBeginPeriod(1);
+        }
+        Self
+    }
+}
+
+#[cfg(windows)]
+impl Drop for HighResTimerGuard {
+    fn drop(&mut self) {
+        #[link(name = "winmm")]
+        extern "system" {
+            fn timeEndPeriod(u_period: u32) -> u32;
+        }
+        unsafe {
+            let _ = timeEndPeriod(1);
+        }
+    }
+}
+
 fn run_stream_audio(
     tx: mpsc::Sender<Packet>,
     state: Arc<state::HostRuntimeState>,
     generation: u64,
 ) {
+    #[cfg(windows)]
+    let _timer_guard = HighResTimerGuard::new();
     let Some(mut wasapi) = audio::WasapiLoopbackCapturer::start() else {
         return;
     };
@@ -859,8 +891,11 @@ fn run_live_capture_stream_thread(
     max_frames: u32,
     requested_codec: VideoCodecFormat,
 ) {
+    #[cfg(windows)]
+    let _timer_guard = HighResTimerGuard::new();
     let running = Arc::clone(&state.stream_active);
     let generation = Arc::clone(&state.stream_generation);
+    #[cfg_attr(not(windows), allow(unused_variables))]
     let idr_req = Arc::clone(&state.idr_requested);
 
     let target_fps = fps.clamp(15, 120);
@@ -1085,7 +1120,12 @@ fn run_live_capture_stream_thread(
 
         let now = std::time::Instant::now();
         if let Some(remaining) = next_frame_deadline.checked_duration_since(now) {
-            std::thread::sleep(remaining);
+            if remaining > Duration::from_millis(2) {
+                std::thread::sleep(remaining - Duration::from_millis(1));
+            }
+            while std::time::Instant::now() < next_frame_deadline {
+                std::hint::spin_loop();
+            }
         }
     }
 

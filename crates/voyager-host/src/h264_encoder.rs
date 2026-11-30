@@ -266,7 +266,7 @@ impl MfH264Encoder {
     }
 
     pub fn can_submit(&self) -> bool {
-        !self.is_async() || (self.input_credits > 0 && self.in_flight < 3)
+        !self.is_async() || (self.input_credits > 0 && self.in_flight < 2)
     }
 
     pub fn is_async(&self) -> bool {
@@ -501,8 +501,9 @@ unsafe fn configure_low_latency_codec_api(
 ) {
     use windows::core::VARIANT;
     use windows::Win32::Media::MediaFoundation::{
-        CODECAPI_AVEncCommonMeanBitRate, CODECAPI_AVEncMPVDefaultBPictureCount,
-        CODECAPI_AVEncMPVGOPSize, CODECAPI_AVLowLatencyMode,
+        eAVEncCommonRateControlMode_CBR, CODECAPI_AVEncCommonMeanBitRate,
+        CODECAPI_AVEncCommonQualityVsSpeed, CODECAPI_AVEncCommonRateControlMode,
+        CODECAPI_AVEncMPVDefaultBPictureCount, CODECAPI_AVEncMPVGOPSize, CODECAPI_AVLowLatencyMode,
     };
 
     let low_lat = VARIANT::from(true);
@@ -510,6 +511,12 @@ unsafe fn configure_low_latency_codec_api(
 
     let zero_b = VARIANT::from(0u32);
     let _ = api.SetValue(&CODECAPI_AVEncMPVDefaultBPictureCount, &zero_b);
+
+    let cbr = VARIANT::from(eAVEncCommonRateControlMode_CBR.0 as u32);
+    let _ = api.SetValue(&CODECAPI_AVEncCommonRateControlMode, &cbr);
+
+    let speed = VARIANT::from(33u32);
+    let _ = api.SetValue(&CODECAPI_AVEncCommonQualityVsSpeed, &speed);
 
     let mean_br = VARIANT::from(bitrate_bps.max(1_000_000));
     let _ = api.SetValue(&CODECAPI_AVEncCommonMeanBitRate, &mean_br);

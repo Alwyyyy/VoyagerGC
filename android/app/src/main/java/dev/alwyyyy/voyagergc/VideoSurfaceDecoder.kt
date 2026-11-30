@@ -97,7 +97,7 @@ class VideoSurfaceDecoder {
                 awaitingKeyframe = true
             } else {
                 val oldest = frames.firstOrNull()
-                if (frames.size >= 2 || (oldest != null && frame.receivedUs - oldest.receivedUs > 35_000)) {
+                if (frames.size >= 4 || (oldest != null && frame.receivedUs - oldest.receivedUs > 35_000)) {
                     frames.clear()
                     awaitingKeyframe = true
                 }
@@ -263,7 +263,11 @@ class VideoSurfaceDecoder {
         if (index < 0) return
         pendingOutputIndex = -1
         try {
-            active.releaseOutputBuffer(index, frameTimeNanos ?: System.nanoTime())
+            if (frameTimeNanos != null) {
+                active.releaseOutputBuffer(index, frameTimeNanos)
+            } else {
+                active.releaseOutputBuffer(index, true)
+            }
         } catch (_: Exception) {
             resetInput()
             stopCodecOnThread()
