@@ -26,7 +26,7 @@ import kotlin.math.roundToInt
  */
 data class MoonlightSettingsState(
     // 0. Language & Theme
-    val languageCode: String = "en", // en (default), id, ms, ja
+    val languageCode: String = "auto", // auto (system with EN fallback), en, id, ms, ja
     val themeId: String = "blue", // blue (default), emerald, violet, cyan, crimson, amber, rose
 
     // 1. Basic Settings
@@ -69,8 +69,8 @@ data class MoonlightSettingsState(
     val onlyL3R3: Boolean = false,
     val showGuideButton: Boolean = false,
     val cameraSensitivity: Float = 1.0f,
-    val autoSprintEnabled: Boolean = false,
-    val autoSprintMode: String = "popup_lock", // popup_lock (PUBG drag up), threshold (forward push)
+    val autoSprintForward: Boolean = false,
+    val sprintLockPopup: Boolean = false,
     val autoSprintButton: String = "L3", // L3, LB, RB, LT, RT, B, A, X, Y
     val autoSprintBehavior: String = "hold", // hold, pulse
 
@@ -181,8 +181,8 @@ data class MoonlightSettingsState(
             .putBoolean("ml_only_l3r3", onlyL3R3)
             .putBoolean("ml_show_guide", showGuideButton)
             .putFloat("ml_cam_sens", cameraSensitivity.coerceIn(0.3f, 3.0f))
-            .putBoolean("ml_auto_sprint_on", autoSprintEnabled)
-            .putString("ml_auto_sprint_mode", autoSprintMode)
+            .putBoolean("ml_auto_sprint_fwd", autoSprintForward)
+            .putBoolean("ml_sprint_lock_popup", sprintLockPopup)
             .putString("ml_auto_sprint_btn", autoSprintButton)
             .putString("ml_auto_sprint_behavior", autoSprintBehavior)
             .putBoolean("ml_unlock_fps", unlockAllFps)
@@ -212,7 +212,7 @@ data class MoonlightSettingsState(
             val pacing = runCatching { FramePacingMode.valueOf(pacingName) }
                 .getOrDefault(FramePacingMode.MIN_LATENCY)
             return MoonlightSettingsState(
-                languageCode = prefs.getString("ml_lang_code", "en") ?: "en",
+                languageCode = prefs.getString("ml_lang_code", "auto") ?: "auto",
                 themeId = prefs.getString("ml_theme_id", "blue") ?: "blue",
                 resPreset = prefs.getString("ml_res_preset", "720p") ?: "720p",
                 customWidth = prefs.getString("ml_custom_w", "1920") ?: "1920",
@@ -245,8 +245,8 @@ data class MoonlightSettingsState(
                 onlyL3R3 = prefs.getBoolean("ml_only_l3r3", false),
                 showGuideButton = prefs.getBoolean("ml_show_guide", false),
                 cameraSensitivity = prefs.getFloat("ml_cam_sens", 1.0f).coerceIn(0.3f, 3.0f),
-                autoSprintEnabled = prefs.getBoolean("ml_auto_sprint_on", false),
-                autoSprintMode = prefs.getString("ml_auto_sprint_mode", "popup_lock") ?: "popup_lock",
+                autoSprintForward = prefs.getBoolean("ml_auto_sprint_fwd", false),
+                sprintLockPopup = prefs.getBoolean("ml_sprint_lock_popup", false),
                 autoSprintButton = prefs.getString("ml_auto_sprint_btn", "L3") ?: "L3",
                 autoSprintBehavior = prefs.getString("ml_auto_sprint_behavior", "hold") ?: "hold",
                 unlockAllFps = prefs.getBoolean("ml_unlock_fps", false),
@@ -378,7 +378,8 @@ fun MoonlightSettingsSection(
                 muted = muted,
             ) {
                 ChipRowSelector(
-                    options = AppLanguage.entries.map { it.code to it.nativeName },
+                    options = listOf("auto" to "Auto (${AppLanguage.fromCode("auto").nativeName})") +
+                        AppLanguage.entries.map { it.code to it.nativeName },
                     selectedKey = settings.languageCode,
                     surfaceElevated = surfaceElevated,
                     border = border,
@@ -823,43 +824,26 @@ fun MoonlightSettingsSection(
 
                 HorizontalDivider(color = border)
 
-                // Left Stick Auto-Sprint + PUBG Sprint Lock Pop-up + Custom Sprint Button
+                // Left Stick Auto-Run & PUBG Sprint Lock Pop-up (independent toggles!)
                 SettingsToggleRow(
-                    title = s.autoSprintTitle,
-                    subtitle = s.autoSprintSub,
-                    checked = settings.autoSprintEnabled,
+                    title = s.autoSprintForwardTitle,
+                    subtitle = s.autoSprintForwardSub,
+                    checked = settings.autoSprintForward,
                     muted = muted,
                     accent = accent,
                     playGreen = playGreen,
-                    onCheckedChange = { onChange(settings.copy(autoSprintEnabled = it)) },
+                    onCheckedChange = { onChange(settings.copy(autoSprintForward = it)) },
                 )
-                if (settings.autoSprintEnabled) {
-                    Text(s.autoSprintModeTitle, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                    val sprintModes = listOf(
-                        "popup_lock" to (s.autoSprintModePopup to s.autoSprintModePopupSub),
-                        "threshold" to (s.autoSprintModeForward to s.autoSprintModeForwardSub),
-                    )
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        sprintModes.forEach { (key, info) ->
-                            val active = settings.autoSprintMode == key
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 48.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(if (active) playGreen.copy(alpha = 0.25f) else surfaceElevated)
-                                    .border(1.dp, if (active) accent else border, RoundedCornerShape(8.dp))
-                                    .clickable { onChange(settings.copy(autoSprintMode = key)) }
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                            ) {
-                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(info.first, color = if (active) accent else Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                                    Text(info.second, color = muted, fontSize = 11.sp)
-                                }
-                            }
-                        }
-                    }
-
+                SettingsToggleRow(
+                    title = s.sprintPopupLockTitle,
+                    subtitle = s.sprintPopupLockSub,
+                    checked = settings.sprintLockPopup,
+                    muted = muted,
+                    accent = accent,
+                    playGreen = playGreen,
+                    onCheckedChange = { onChange(settings.copy(sprintLockPopup = it)) },
+                )
+                if (settings.autoSprintForward || settings.sprintLockPopup) {
                     Text(s.autoSprintBtnTitle, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                     ChipRowSelector(
                         options = listOf(

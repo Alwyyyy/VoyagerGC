@@ -78,8 +78,8 @@ fun VirtualGamepadOverlay(
     swapFaceButtons: Boolean = false,
     deadzonePct: Int = 8,
     cameraSensitivity: Float = 1.0f,
-    autoSprintEnabled: Boolean = false,
-    autoSprintMode: String = "popup_lock",
+    autoSprintForward: Boolean = false,
+    sprintLockPopup: Boolean = false,
     autoSprintButton: String = "L3",
     autoSprintBehavior: String = "hold",
     strings: VoyagerStrings = stringsFor(AppLanguage.EN),
@@ -247,7 +247,7 @@ fun VirtualGamepadOverlay(
     }
 
     // Release any held virtual buttons when overlay mode is disabled or entering editor.
-    DisposableEffect(showOnScreenControls, onlyL3R3, editMode, autoSprintEnabled) {
+    DisposableEffect(showOnScreenControls, onlyL3R3, editMode, autoSprintForward, sprintLockPopup) {
         onDispose {
             camDecayJob?.cancel()
             sprintPulseJob?.cancel()
@@ -488,7 +488,7 @@ fun VirtualGamepadOverlay(
                     onMoved = { nx, ny ->
                         manualLeftStickX = applyDeadzone(nx)
                         manualLeftStickY = applyDeadzone(-ny)
-                        if (autoSprintEnabled && !editMode && autoSprintMode == "threshold") {
+                        if (autoSprintForward && !editMode) {
                             val forwardPct = -ny
                             val nextThreshold = if (thresholdSprinting) {
                                 forwardPct >= 0.68f && abs(nx) <= 0.55f
@@ -500,11 +500,14 @@ fun VirtualGamepadOverlay(
                                 if (nextThreshold) hapticTap(false)
                                 updateLogicalSprinting(nextThreshold || sprintLocked)
                             }
+                        } else if (thresholdSprinting) {
+                            thresholdSprinting = false
+                            updateLogicalSprinting(sprintLocked)
                         }
                         emit()
                     },
                     onRawDrag = { rawDx, rawDy, maxRadPx, released ->
-                        if (!autoSprintEnabled || editMode || autoSprintMode != "popup_lock") {
+                        if (!sprintLockPopup || editMode) {
                             leftStickDragging = false
                             showLockPopupDuringDrag = false
                             lockZoneHovered = false
@@ -550,10 +553,10 @@ fun VirtualGamepadOverlay(
                     },
                 )
 
-                // Floating PUBG-style Sprint Lock Pop-up right above the Left Stick
-                val showPopupBadge = autoSprintEnabled && !editMode && (
-                    (autoSprintMode == "popup_lock" && (showLockPopupDuringDrag || sprintLocked)) ||
-                        (autoSprintMode == "threshold" && thresholdSprinting)
+                // Floating PUBG-style Sprint Lock Pop-up / Auto-Run status badge right above the Left Stick
+                val showPopupBadge = !editMode && (
+                    (sprintLockPopup && (showLockPopupDuringDrag || sprintLocked)) ||
+                        (autoSprintForward && thresholdSprinting)
                     )
                 if (showPopupBadge) {
                     val badgeW = 92.dp

@@ -872,7 +872,15 @@
       try { return localStorage.getItem('voyager-theme-id') || 'blue'; } catch (_) { return 'blue'; }
     }
     function getSavedLang() {
-      try { return localStorage.getItem('voyager-lang') || 'en'; } catch (_) { return 'en'; }
+      try { return localStorage.getItem('voyager-lang') || 'auto'; } catch (_) { return 'auto'; }
+    }
+    function resolveEffectiveLang(code) {
+      let c = (!code || code === 'auto') ? (navigator.language || 'en') : code;
+      c = c.toLowerCase().split(/[-_]/)[0];
+      if (c === 'id' || c === 'in') return 'id';
+      if (c === 'ms') return 'ms';
+      if (c === 'ja') return 'ja';
+      return 'en';
     }
     const HOST_I18N = {
       en: {
@@ -941,7 +949,7 @@
       }
     };
     function tHost() {
-      return HOST_I18N[getSavedLang()] || HOST_I18N.en;
+      return HOST_I18N[resolveEffectiveLang(getSavedLang())] || HOST_I18N.en;
     }
     function applyHostLanguage(lang) {
       try { localStorage.setItem('voyager-lang', lang); } catch (_) {}
@@ -1624,7 +1632,7 @@
               <div style="font-size:12px;color:#A3A8B5;">${d.langSub}</div>
             </div>
             <div style="display:flex;flex-wrap:wrap;gap:8px;">
-              ${[['en','English'],['id','Indonesia'],['ms','Melayu'],['ja','日本語']].map(([code, lbl]) => `
+              ${[['auto','Auto (System)'],['en','English'],['id','Indonesia'],['ms','Melayu'],['ja','日本語']].map(([code, lbl]) => `
                 <button type="button" data-lang-code="${code}" class="btn-ghost" style="border-radius:999px;padding:7px 14px;${curLang === code ? 'border-color:var(--accent);background:color-mix(in srgb, var(--play) 25%, transparent);color:var(--accent);' : ''}">${lbl}</button>
               `).join('')}
             </div>

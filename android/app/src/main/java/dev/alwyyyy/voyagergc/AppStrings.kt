@@ -7,8 +7,19 @@ enum class AppLanguage(val code: String, val nativeName: String) {
     JA("ja", "日本語");
 
     companion object {
-        fun fromCode(code: String?): AppLanguage =
-            entries.firstOrNull { it.code.equals(code, ignoreCase = true) } ?: EN
+        fun fromCode(code: String?): AppLanguage {
+            val normalized = if (code.isNullOrBlank() || code.equals("auto", ignoreCase = true)) {
+                java.util.Locale.getDefault().language
+            } else {
+                code
+            }
+            return when (normalized.lowercase(java.util.Locale.ROOT)) {
+                "id", "in" -> ID
+                "ms" -> MS
+                "ja" -> JA
+                else -> EN
+            }
+        }
     }
 }
 
@@ -181,13 +192,10 @@ data class VoyagerStrings(
     val openLayoutEditorBtn: String,
 
     // Auto-Sprint Feature
-    val autoSprintTitle: String,
-    val autoSprintSub: String,
-    val autoSprintModeTitle: String,
-    val autoSprintModePopup: String,
-    val autoSprintModePopupSub: String,
-    val autoSprintModeForward: String,
-    val autoSprintModeForwardSub: String,
+    val autoSprintForwardTitle: String,
+    val autoSprintForwardSub: String,
+    val sprintPopupLockTitle: String,
+    val sprintPopupLockSub: String,
     val autoSprintBtnTitle: String,
     val autoSprintBehaviorTitle: String,
     val autoSprintHold: String,
@@ -409,13 +417,10 @@ fun stringsFor(lang: AppLanguage): VoyagerStrings = when (lang) {
         showGuideSub = "Show the center Xbox Guide button (0x0400) in on-screen controls",
         camSensTitle = "Touch Camera Sensitivity",
         openLayoutEditorBtn = "Open Controller Layout Editor (Pro)",
-        autoSprintTitle = "Left Stick Auto-Sprint",
-        autoSprintSub = "Trigger sprint automatically when pushing the left analog stick forward",
-        autoSprintModeTitle = "Auto-Sprint Trigger Style",
-        autoSprintModePopup = "Sprint Lock Pop-up (PUBG)",
-        autoSprintModePopupSub = "Drag forward into the floating lock icon above the left stick to lock auto-run",
-        autoSprintModeForward = "Instant Forward Push",
-        autoSprintModeForwardSub = "Automatically sprint whenever the left stick is pushed fully forward",
+        autoSprintForwardTitle = "Left Stick Forward Auto-Run",
+        autoSprintForwardSub = "Automatically trigger sprint when pushing the left analog stick straight forward",
+        sprintPopupLockTitle = "Sprint Lock Pop-up (PUBG Style)",
+        sprintPopupLockSub = "Show a floating lock pop-up above the left stick to lock continuous auto-run",
         autoSprintBtnTitle = "Sprint Button Binding",
         autoSprintBehaviorTitle = "Sprint Button Input",
         autoSprintHold = "Hold Button",
@@ -632,13 +637,10 @@ fun stringsFor(lang: AppLanguage): VoyagerStrings = when (lang) {
         showGuideSub = "Tampilkan tombol tengah Xbox Guide (0x0400) di layar",
         camSensTitle = "Sensitivitas Kamera Layar",
         openLayoutEditorBtn = "Buka Editor Layout Controller (Pro)",
-        autoSprintTitle = "Auto-Lari Stik Kiri (Auto-Sprint)",
-        autoSprintSub = "Otomatis picu tombol lari saat analog kiri didorong lurus ke depan",
-        autoSprintModeTitle = "Mode Pemicu Auto-Lari",
-        autoSprintModePopup = "Pop-up Kunci Lari (Ala PUBG)",
-        autoSprintModePopupSub = "Geser lurus ke ikon kunci di atas stik kiri untuk kunci lari terus-menerus",
-        autoSprintModeForward = "Otomatis Saat Dorong Penuh",
-        autoSprintModeForwardSub = "Langsung lari selama analog kiri didorong penuh ke depan",
+        autoSprintForwardTitle = "Auto-Lari Saat Dorong Penuh",
+        autoSprintForwardSub = "Otomatis tekan tombol lari saat analog kiri didorong lurus ke depan",
+        sprintPopupLockTitle = "Pop-up Kunci Lari (Ala PUBG)",
+        sprintPopupLockSub = "Munculkan pop-up kunci melayang di atas stik kiri untuk mengunci lari otomatis",
         autoSprintBtnTitle = "Tombol Aksi Lari (Custom Button)",
         autoSprintBehaviorTitle = "Cara Tekan Tombol Lari",
         autoSprintHold = "Tahan (Hold)",
@@ -855,13 +857,10 @@ fun stringsFor(lang: AppLanguage): VoyagerStrings = when (lang) {
         showGuideSub = "Paparkan butang tengah Xbox Guide (0x0400) pada skrin",
         camSensTitle = "Kepekaan Kamera Sentuh",
         openLayoutEditorBtn = "Buka Editor Susun Atur Pengawal (Pro)",
-        autoSprintTitle = "Pecut Automatik Kayu Kiri (Auto-Sprint)",
-        autoSprintSub = "Aktifkan larian pecut automatik apabila kayu analog kiri ditolak lurus ke hadapan",
-        autoSprintModeTitle = "Gaya Pencetus Auto-Sprint",
-        autoSprintModePopup = "Pop-up Kunci Lari (Gaya PUBG)",
-        autoSprintModePopupSub = "Seret ke atas ke ikon kunci di atas kayu kiri untuk kunci larian berterusan",
-        autoSprintModeForward = "Tolak Penuh Ke Hadapan",
-        autoSprintModeForwardSub = "Lari pecut automatik selagi kayu kiri ditolak penuh ke hadapan",
+        autoSprintForwardTitle = "Larian Automatik Tolak Hadapan",
+        autoSprintForwardSub = "Aktifkan butang lari secara automatik apabila kayu kiri ditolak lurus ke hadapan",
+        sprintPopupLockTitle = "Pop-up Kunci Lari (Gaya PUBG)",
+        sprintPopupLockSub = "Papar pop-up kunci terapung di atas kayu kiri untuk mengunci larian berterusan",
         autoSprintBtnTitle = "Butang Lari Tersuai",
         autoSprintBehaviorTitle = "Mod Tekanan Butang Lari",
         autoSprintHold = "Tahan (Hold)",
@@ -1078,13 +1077,10 @@ fun stringsFor(lang: AppLanguage): VoyagerStrings = when (lang) {
         showGuideSub = "中央のXbox Guideボタン（0x0400）を表示します",
         camSensTitle = "タッチ視点感度",
         openLayoutEditorBtn = "コントローラー配置エディタを開く (Pro)",
-        autoSprintTitle = "左スティック自動ダッシュ",
-        autoSprintSub = "左スティックを前に倒したときにダッシュボタンを自動入力します",
-        autoSprintModeTitle = "自動ダッシュの発動方法",
-        autoSprintModePopup = "ダッシュロック・ポップアップ (PUBG風)",
-        autoSprintModePopupSub = "左スティック上のロックアイコンまで引き上げて自動走行を固定します",
-        autoSprintModeForward = "最大前傾で自動ダッシュ",
-        autoSprintModeForwardSub = "左スティックを前に最大まで倒している間自動でダッシュします",
+        autoSprintForwardTitle = "左スティック前傾オートダッシュ",
+        autoSprintForwardSub = "左スティックを前に最大まで倒すと自動でダッシュボタンを押します",
+        sprintPopupLockTitle = "ダッシュロック・ポップアップ (PUBG風)",
+        sprintPopupLockSub = "左スティック上にロックアイコンを表示し、引き上げて自動走行を固定します",
         autoSprintBtnTitle = "ダッシュ割り当てボタン",
         autoSprintBehaviorTitle = "ダッシュ入力方式",
         autoSprintHold = "長押し (Hold)",
