@@ -15,9 +15,9 @@
       --border-strong: #464C5A;
       --ink: #F5F6F8;
       --muted: #A3A8B5;
-      --play: #0E7C5A;
-      --play-hover: #12946C;
-      --accent: #34D399;
+      --play: #2563EB;
+      --play-hover: #3B82F6;
+      --accent: #38BDF8;
       --danger: #DC2626;
       --danger-soft: rgba(220, 38, 38, 0.16);
       --danger-ink: #FCA5A5;
@@ -859,6 +859,28 @@
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <script>
+    const VOYAGER_THEMES = [
+      { id: 'blue', label: 'Voyager Blue', play: '#2563EB', hover: '#3B82F6', accent: '#38BDF8' },
+      { id: 'emerald', label: 'Emerald', play: '#0E7C5A', hover: '#12946C', accent: '#34D399' },
+      { id: 'violet', label: 'Cosmic Violet', play: '#7C3AED', hover: '#8B5CF6', accent: '#A78BFA' },
+      { id: 'cyan', label: 'Cyber Cyan', play: '#0891B2', hover: '#06B6D4', accent: '#22D3EE' },
+      { id: 'crimson', label: 'Crimson', play: '#DC2626', hover: '#EF4444', accent: '#F87171' },
+      { id: 'amber', label: 'Amber Gold', play: '#D97706', hover: '#F59E0B', accent: '#FBBF24' },
+      { id: 'rose', label: 'Rose Pink', play: '#DB2777', hover: '#EC4899', accent: '#F472B6' }
+    ];
+    function getSavedThemeId() {
+      try { return localStorage.getItem('voyager-theme-id') || 'blue'; } catch (_) { return 'blue'; }
+    }
+    function applyThemeById(id) {
+      const t = VOYAGER_THEMES.find(x => x.id === id) || VOYAGER_THEMES[0];
+      const r = document.documentElement.style;
+      r.setProperty('--play', t.play);
+      r.setProperty('--play-hover', t.hover);
+      r.setProperty('--accent', t.accent);
+      try { localStorage.setItem('voyager-theme-id', t.id); } catch (_) {}
+    }
+    applyThemeById(getSavedThemeId());
+
     const state = {
       page: 'home',
       libraryTab: 'my',
@@ -1527,9 +1549,24 @@
             <div class="field">
               <div style="display:flex;justify-content:space-between;align-items:center;">
                 <label for="bitrateRange">Batas Kecepatan Bit Maksimal (ABR / Manual)</label>
-                <span id="bitrateLabel" style="font-size:13px;font-weight:700;color:#34D399;">${curMbps} Mbps (${curMbps * 1000} kbps)</span>
+                <span id="bitrateLabel" style="font-size:13px;font-weight:700;color:var(--accent);">${curMbps} Mbps (${curMbps * 1000} kbps)</span>
               </div>
-              <input id="bitrateRange" type="range" min="1" max="100" step="1" value="${curMbps}" style="accent-color:#0E7C5A;width:100%;" />
+              <input id="bitrateRange" type="range" min="1" max="100" step="1" value="${curMbps}" style="accent-color:var(--play);width:100%;" />
+            </div>
+          </div>
+
+          <div class="card" style="display:flex;flex-direction:column;gap:12px;">
+            <div>
+              <div style="font-size:15px;font-weight:700;color:#fff;">Tema Warna Aplikasi</div>
+              <div style="font-size:12px;color:#A3A8B5;">Default Voyager Blue, bisa disesuaikan (dot status online ikut warna tema)</div>
+            </div>
+            <div id="themeSwatchRow" style="display:flex;flex-wrap:wrap;gap:8px;">
+              ${VOYAGER_THEMES.map(t => `
+                <button type="button" data-theme-id="${t.id}" class="btn-ghost" style="display:inline-flex;align-items:center;gap:8px;border-radius:999px;padding:7px 14px;${getSavedThemeId() === t.id ? `border-color:${t.accent};background:${t.play}33;color:${t.accent};` : ''}">
+                  <span style="width:12px;height:12px;border-radius:999px;background:${t.play};border:1.5px solid ${t.accent};display:inline-block;"></span>
+                  <span>${t.label}</span>
+                </button>
+              `).join('')}
             </div>
           </div>
 
@@ -1596,6 +1633,12 @@
         const m = Number(rangeEl.value);
         labelEl.textContent = `${m} Mbps (${m * 1000} kbps)`;
       };
+      document.querySelectorAll('[data-theme-id]').forEach(btn => {
+        btn.onclick = () => {
+          applyThemeById(btn.dataset.themeId);
+          renderSettings(root);
+        };
+      });
       document.getElementById('settingsForm').onsubmit = async (e) => {
         e.preventDefault();
         try {

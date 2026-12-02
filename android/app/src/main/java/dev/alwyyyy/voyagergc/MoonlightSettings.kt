@@ -73,6 +73,9 @@ data class MoonlightSettingsState(
     val forceFullRange: Boolean = false,
     val showPerfStats: Boolean = true,
     val showPostStreamLatency: Boolean = true,
+
+    // 7. Tema Warna Aplikasi
+    val themeId: String = "blue", // blue, emerald, violet, crimson, amber, cyan, rose
 ) {
     fun toGamepadConfig(): GamepadConfig = GamepadConfig(
         deadzonePct = deadzonePct.coerceIn(1, 30),
@@ -172,6 +175,7 @@ data class MoonlightSettingsState(
             .putBoolean("ml_force_full_range", forceFullRange)
             .putBoolean("ml_show_perf_stats", showPerfStats)
             .putBoolean("ml_show_post_latency", showPostStreamLatency)
+            .putString("ml_theme_id", themeId)
             .apply()
     }
 
@@ -228,10 +232,32 @@ data class MoonlightSettingsState(
                 forceFullRange = prefs.getBoolean("ml_force_full_range", false),
                 showPerfStats = prefs.getBoolean("ml_show_perf_stats", true),
                 showPostStreamLatency = prefs.getBoolean("ml_show_post_latency", true),
+                themeId = prefs.getString("ml_theme_id", "blue") ?: "blue",
             )
         }
     }
 }
+
+data class VoyagerThemeColors(
+    val id: String,
+    val label: String,
+    val primary: Color,
+    val accent: Color,
+    val onAccent: Color,
+)
+
+val VOYAGER_THEMES = listOf(
+    VoyagerThemeColors("blue", "Voyager Blue", Color(0xFF2563EB), Color(0xFF38BDF8), Color(0xFF041428)),
+    VoyagerThemeColors("emerald", "Emerald", Color(0xFF0E7C5A), Color(0xFF34D399), Color(0xFF061B14)),
+    VoyagerThemeColors("violet", "Cosmic Violet", Color(0xFF7C3AED), Color(0xFFA78BFA), Color(0xFF1A0A33)),
+    VoyagerThemeColors("cyan", "Cyber Cyan", Color(0xFF0891B2), Color(0xFF22D3EE), Color(0xFF051C24)),
+    VoyagerThemeColors("crimson", "Crimson", Color(0xFFDC2626), Color(0xFFF87171), Color(0xFF2B0707)),
+    VoyagerThemeColors("amber", "Amber Gold", Color(0xFFD97706), Color(0xFFFBBF24), Color(0xFF241403)),
+    VoyagerThemeColors("rose", "Rose Pink", Color(0xFFDB2777), Color(0xFFF472B6), Color(0xFF2B0718)),
+)
+
+fun resolveVoyagerTheme(themeId: String): VoyagerThemeColors =
+    VOYAGER_THEMES.firstOrNull { it.id == themeId } ?: VOYAGER_THEMES.first()
 
 private enum class SettingsCategory(val label: String) {
     ALL("Semua"),
@@ -309,6 +335,54 @@ fun MoonlightSettingsSection(
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
                     )
+                }
+            }
+        }
+
+        // 0. TEMA WARNA APLIKASI (selalu tampil di Semua atau Dasar)
+        if (selectedCategory == SettingsCategory.ALL || selectedCategory == SettingsCategory.BASIC) {
+            SettingsCard(
+                title = "Tema Warna Aplikasi",
+                subtitle = "Default Voyager Blue, bisa diganti sesuai selera (dot online ikut berubah)",
+                surface = surface,
+                border = border,
+                muted = muted,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    VOYAGER_THEMES.forEach { theme ->
+                        val active = settings.themeId == theme.id
+                        Row(
+                            modifier = Modifier
+                                .height(42.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(if (active) theme.primary.copy(alpha = 0.28f) else surfaceElevated)
+                                .border(1.5.dp, if (active) theme.accent else border, RoundedCornerShape(999.dp))
+                                .clickable { onChange(settings.copy(themeId = theme.id)) }
+                                .padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(16.dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(theme.primary)
+                                    .border(1.5.dp, theme.accent, RoundedCornerShape(999.dp)),
+                            )
+                            Text(
+                                text = theme.label,
+                                color = if (active) theme.accent else Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
                 }
             }
         }

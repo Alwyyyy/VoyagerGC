@@ -65,15 +65,18 @@ data class PostStreamLatencyReport(
 
 /**
  * Collapsible top-right performance telemetry pop-up card shown during streaming.
+ * Supports full OFF mode, fully transparent compact pill, and translucent frosted expanded card.
  */
 @Composable
 fun TopRightStatsPopup(
+    statsEnabled: Boolean,
     expanded: Boolean,
     telemetry: LiveStreamTelemetry,
     warningNote: String,
     touchControlsOn: Boolean,
     accent: Color,
     border: Color,
+    onSetStatsEnabled: (Boolean) -> Unit,
     onToggleExpanded: () -> Unit,
     onCyclePacer: () -> Unit,
     onToggleTouch: () -> Unit,
@@ -83,17 +86,17 @@ fun TopRightStatsPopup(
     val fpsValue = telemetry.acceptedFps.toInt().coerceAtLeast(0)
     val fpsColor = when {
         telemetry.targetFps <= 0 || fpsValue == 0 -> Color(0xFFD7DBE5)
-        fpsValue >= (telemetry.targetFps * 0.90) -> Color(0xFF34D399)
+        fpsValue >= (telemetry.targetFps * 0.90) -> accent
         fpsValue >= (telemetry.targetFps * 0.70) -> Color(0xFFF59E0B)
         else -> Color(0xFFEF4444)
     }
     val rttColor = when {
-        telemetry.rttMs <= 18.0 -> Color(0xFF34D399)
+        telemetry.rttMs <= 18.0 -> accent
         telemetry.rttMs <= 45.0 -> Color(0xFFF59E0B)
         else -> Color(0xFFEF4444)
     }
     val lossColor = when {
-        telemetry.packetLossPct <= 0.5 -> Color(0xFF34D399)
+        telemetry.packetLossPct <= 0.5 -> accent
         telemetry.packetLossPct <= 3.0 -> Color(0xFFF59E0B)
         else -> Color(0xFFEF4444)
     }
@@ -108,32 +111,52 @@ fun TopRightStatsPopup(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(
-                modifier = Modifier
-                    .height(34.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(Color(0xD9151619))
-                    .border(1.dp, if (expanded) accent else border, RoundedCornerShape(8.dp))
-                    .clickable(onClick = onToggleExpanded)
-                    .padding(horizontal = 10.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+            if (statsEnabled) {
+                Box(
+                    modifier = Modifier
+                        .height(34.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(if (expanded) Color(0x99151619) else Color(0x28000000))
+                        .border(1.dp, if (expanded) accent else Color(0x55FFFFFF), RoundedCornerShape(999.dp))
+                        .clickable(onClick = onToggleExpanded)
+                        .padding(horizontal = 10.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(rttColor),
-                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(rttColor),
+                        )
+                        Text(
+                            text = if (expanded) "Stats v" else "${fpsValue}fps · ${telemetry.rttMs.toInt()}ms",
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                    }
+                }
+            } else {
+                Box(
+                    modifier = Modifier
+                        .height(32.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Color(0x22000000))
+                        .border(1.dp, Color(0x38FFFFFF), RoundedCornerShape(999.dp))
+                        .clickable { onSetStatsEnabled(true) }
+                        .padding(horizontal = 9.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
                     Text(
-                        text = if (expanded) "Stats v" else "${fpsValue}fps · ${telemetry.rttMs.toInt()}ms",
-                        color = Color.White,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        fontFamily = FontFamily.Monospace,
+                        text = "Stats",
+                        color = Color(0xBBFFFFFF),
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
                     )
                 }
             }
@@ -141,20 +164,20 @@ fun TopRightStatsPopup(
             Box(
                 modifier = Modifier
                     .height(34.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(Color(0xD9991B1B))
-                    .border(1.dp, Color(0xFFEF4444), RoundedCornerShape(8.dp))
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Color(0x66991B1B))
+                    .border(1.dp, Color(0xAAEF4444), RoundedCornerShape(999.dp))
                     .clickable(onClick = onExitStream)
-                    .padding(horizontal = 10.dp),
+                    .padding(horizontal = 11.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text("Exit", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
             }
         }
 
-        // Expandable Pop-up Card in Top-Right corner
+        // Expandable Pop-up Card in Top-Right corner (slightly transparent frosted dark glass)
         AnimatedVisibility(
-            visible = expanded,
+            visible = statsEnabled && expanded,
             enter = fadeIn() + scaleIn(initialScale = 0.94f),
             exit = fadeOut() + scaleOut(targetScale = 0.94f),
         ) {
@@ -162,8 +185,8 @@ fun TopRightStatsPopup(
                 modifier = Modifier
                     .width(268.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(Color(0xE6151619))
-                    .border(1.dp, border, RoundedCornerShape(12.dp))
+                    .background(Color(0x9E151619))
+                    .border(1.dp, border.copy(alpha = 0.75f), RoundedCornerShape(12.dp))
                     .padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(7.dp),
             ) {
@@ -261,13 +284,13 @@ fun TopRightStatsPopup(
                             .weight(1f)
                             .height(32.dp)
                             .clip(RoundedCornerShape(6.dp))
-                            .background(Color(0xFF23252B))
+                            .background(Color(0x9923252B))
                             .border(1.dp, border, RoundedCornerShape(6.dp))
                             .clickable(onClick = onCyclePacer),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = "Pacer: ${telemetry.pacerLabel}",
+                            text = telemetry.pacerLabel,
                             color = Color.White,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -278,7 +301,7 @@ fun TopRightStatsPopup(
                             .weight(1f)
                             .height(32.dp)
                             .clip(RoundedCornerShape(6.dp))
-                            .background(if (touchControlsOn) Color(0x330E7C5A) else Color(0xFF23252B))
+                            .background(if (touchControlsOn) accent.copy(alpha = 0.22f) else Color(0x9923252B))
                             .border(1.dp, if (touchControlsOn) accent else border, RoundedCornerShape(6.dp))
                             .clickable(onClick = onToggleTouch),
                         contentAlignment = Alignment.Center,
@@ -288,6 +311,23 @@ fun TopRightStatsPopup(
                             color = if (touchControlsOn) accent else Color.White,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .height(32.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(Color(0x9923252B))
+                            .border(1.dp, border, RoundedCornerShape(6.dp))
+                            .clickable { onSetStatsEnabled(false) }
+                            .padding(horizontal = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "OFF",
+                            color = Color(0xFFA3A8B5),
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
                         )
                     }
                 }

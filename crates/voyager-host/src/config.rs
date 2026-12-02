@@ -89,9 +89,8 @@ pub fn load_or_create_config(
     }
 
     let default_name = custom_name.unwrap_or_else(|| {
-        std::env::var("COMPUTERNAME")
-            .or_else(|_| std::env::var("HOSTNAME"))
-            .unwrap_or_else(|_| "Voyager-PC".into())
+        let rand_num = (uuid::Uuid::new_v4().as_u128() % 9000) + 1000;
+        format!("User-{rand_num}")
     });
 
     let (ticket, _key) = PairingTicket::generate(

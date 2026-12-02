@@ -381,7 +381,7 @@ private fun VoyagerCloudApp(
     var showPairDialog by remember { mutableStateOf(false) }
     var showProfileDialog by remember { mutableStateOf(false) }
     var profileName by remember { mutableStateOf(profilePrefs.getString("profile_name", "") ?: "") }
-    var profileColorHex by remember { mutableStateOf(profilePrefs.getString("profile_color", "#0E7C5A") ?: "#0E7C5A") }
+    var profileColorHex by remember { mutableStateOf(profilePrefs.getString("profile_color", "#2563EB") ?: "#2563EB") }
     var profileAvatarBitmap by remember {
         mutableStateOf(
             runCatching {
@@ -478,15 +478,16 @@ private fun VoyagerCloudApp(
 
     val games = remember { mutableStateListOf<LibraryGameCard>() }
 
-    // Xbox Cloud-inspired Matte Charcoal + Voyager Teal-Emerald palette
+    // Voyager Dark Charcoal + Dynamic Theme Color (default Voyager Blue)
+    val activeTheme = resolveVoyagerTheme(mlSettings.themeId)
     val bg = Color(0xFF151619)
     val sidebarBg = Color(0xFF1B1C20)
     val surface = Color(0xFF23252B)
     val surfaceElevated = Color(0xFF2C2F37)
     val border = Color(0xFF30343E)
-    val playGreen = Color(0xFF0E7C5A)
-    val accent = Color(0xFF34D399)
-    val accentInk = Color(0xFF061B14)
+    val playGreen = activeTheme.primary
+    val accent = activeTheme.accent
+    val accentInk = activeTheme.onAccent
     val muted = Color(0xFFA3A8B5)
 
     LaunchedEffect(view) {
@@ -848,9 +849,7 @@ private fun VoyagerCloudApp(
                 BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxSize()
-                        .displayCutoutPadding()
-                        .statusBarsPadding()
-                        .navigationBarsPadding(),
+                        .background(bg),
                 ) {
                     val isWide = maxWidth >= 640.dp
                     val gridColumns = if (isWide) 4 else 2
@@ -895,15 +894,21 @@ private fun VoyagerCloudApp(
                             }
 
                             Column(modifier = Modifier.fillMaxSize()) {
-                                // Clean camera-safe top bar: PC Host avatar + blank custom profile on left, search bar across
+                                // Edge-to-edge hero behind, foreground search & avatars safely below camera cutout
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(
-                                            start = 14.dp,
-                                            end = 14.dp,
-                                            top = if (isWide) 12.dp else 26.dp,
-                                            bottom = 10.dp,
+                                        .then(
+                                            if (!isWide) {
+                                                Modifier
+                                                    .displayCutoutPadding()
+                                                    .statusBarsPadding()
+                                                    .padding(start = 14.dp, end = 14.dp, top = 16.dp, bottom = 10.dp)
+                                            } else {
+                                                Modifier
+                                                    .statusBarsPadding()
+                                                    .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 10.dp)
+                                            },
                                         ),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -1478,14 +1483,17 @@ private fun VoyagerCloudApp(
                     }
 
                     if (isWide) {
-                        // Landscape / Tablet: Xbox-style Left Sidebar Rail with Custom Profile
+                        // Landscape / Tablet: Full-bleed Left Sidebar Rail (no black cutout gap) + PC Host Avatar
                         Row(modifier = Modifier.fillMaxSize()) {
                             Column(
                                 modifier = Modifier
-                                    .width(216.dp)
+                                    .width(232.dp)
                                     .fillMaxHeight()
                                     .background(sidebarBg)
                                     .border(1.dp, border)
+                                    .displayCutoutPadding()
+                                    .statusBarsPadding()
+                                    .navigationBarsPadding()
                                     .padding(12.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
@@ -1495,44 +1503,46 @@ private fun VoyagerCloudApp(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(48.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .clickable {
-                                            draftProfileName = profileName
-                                            showProfileDialog = true
-                                        }
-                                        .padding(horizontal = 8.dp),
+                                        .height(50.dp)
+                                        .padding(horizontal = 4.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    Box(modifier = Modifier.size(34.dp)) {
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .clip(CircleShape)
-                                                .background(badgeColor),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            val bmp = profileAvatarBitmap
-                                            if (bmp != null) {
-                                                androidx.compose.foundation.Image(
-                                                    bitmap = bmp.asImageBitmap(),
-                                                    contentDescription = "Profile",
-                                                    modifier = Modifier.fillMaxSize(),
-                                                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                                                )
-                                            }
+                                    PcHostAvatarButton(
+                                        isOnline = isOnline,
+                                        accent = accent,
+                                        surface = surface,
+                                        border = border,
+                                        bg = sidebarBg,
+                                        onClick = { showPairDialog = true },
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .clip(CircleShape)
+                                            .background(badgeColor)
+                                            .border(1.5.dp, Color.White.copy(alpha = 0.45f), CircleShape)
+                                            .clickable {
+                                                draftProfileName = profileName
+                                                showProfileDialog = true
+                                            },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        val bmp = profileAvatarBitmap
+                                        if (bmp != null) {
+                                            androidx.compose.foundation.Image(
+                                                bitmap = bmp.asImageBitmap(),
+                                                contentDescription = "Profile",
+                                                modifier = Modifier.fillMaxSize(),
+                                                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                                            )
                                         }
-                                        Box(
-                                            modifier = Modifier
-                                                .align(Alignment.BottomEnd)
-                                                .size(10.dp)
-                                                .clip(CircleShape)
-                                                .background(if (isOnline) accent else Color(0xFFEF4444))
-                                                .border(1.5.dp, sidebarBg, CircleShape),
-                                        )
                                     }
-                                    Column(modifier = Modifier.weight(1f)) {
+                                    Column(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clickable { showPairDialog = true },
+                                    ) {
                                         if (profileName.isNotBlank()) {
                                             Text(
                                                 text = profileName,
@@ -1545,8 +1555,9 @@ private fun VoyagerCloudApp(
                                         }
                                         Text(
                                             text = if (isOnline) hostName.ifBlank { "PC Online" } else "Offline",
-                                            color = muted,
+                                            color = if (isOnline) accent else muted,
                                             fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
@@ -1622,7 +1633,9 @@ private fun VoyagerCloudApp(
                                 onSelectIndex = { idx ->
                                     MainTab.entries.getOrNull(idx)?.let { activeTab = it }
                                 },
-                                modifier = Modifier.align(Alignment.BottomCenter),
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .navigationBarsPadding(),
                             )
                         }
                     }
@@ -1875,6 +1888,7 @@ private fun VoyagerCloudApp(
                         FramePacingMode.CAP_TO_FPS -> "CapFPS"
                     }
                     TopRightStatsPopup(
+                        statsEnabled = mlSettings.showPerfStats,
                         expanded = statsPopupExpanded,
                         telemetry = LiveStreamTelemetry(
                             width = if (liveStreamW > 0) liveStreamW else negotiatedW,
@@ -1901,6 +1915,10 @@ private fun VoyagerCloudApp(
                         touchControlsOn = mlSettings.showOnScreenControls,
                         accent = accent,
                         border = border,
+                        onSetStatsEnabled = { enabled ->
+                            updateSettings(mlSettings.copy(showPerfStats = enabled))
+                            if (!enabled) statsPopupExpanded = false
+                        },
                         onToggleExpanded = { statsPopupExpanded = !statsPopupExpanded },
                         onCyclePacer = {
                             val nextMode = when (mlSettings.framePacing) {
@@ -2041,7 +2059,7 @@ private fun VoyagerCloudApp(
         }
 
         if (showProfileDialog) {
-            val paletteChoices = listOf("#0E7C5A", "#2563EB", "#7C3AED", "#DC2626", "#D97706", "#374151")
+            val paletteChoices = listOf("#2563EB", "#0E7C5A", "#7C3AED", "#0891B2", "#DC2626", "#D97706")
             AlertDialog(
                 onDismissRequest = { showProfileDialog = false },
                 title = { Text("Custom Profile") },
