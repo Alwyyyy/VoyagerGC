@@ -53,6 +53,7 @@ struct GameItemJson {
     id: String,
     title: String,
     source: GameSource,
+    app_id: Option<String>,
     launch_target: String,
     has_cover: bool,
 }
@@ -82,11 +83,20 @@ struct UpdateSettingsRequest {
     default_mode: LaunchMode,
     #[serde(default)]
     relay_url: Option<String>,
+    #[serde(default)]
+    audio_channels: Option<u8>,
+    #[serde(default)]
+    preferred_codec: Option<String>,
+    #[serde(default)]
+    force_full_range: Option<bool>,
+    #[serde(default)]
+    enable_hdr: Option<bool>,
 }
 
 struct HttpRequest {
     method: String,
     path: String,
+    query: String,
     body: Vec<u8>,
 }
 
@@ -212,7 +222,10 @@ async fn read_http_request(stream: &mut TcpStream) -> anyhow::Result<Option<Http
     let mut parts = request_line.split_whitespace();
     let method = parts.next().unwrap_or("").to_ascii_uppercase();
     let raw_target = parts.next().unwrap_or("/");
-    let path = raw_target.split('?').next().unwrap_or("/").to_string();
+    let (path, query) = match raw_target.split_once('?') {
+        Some((p, q)) => (p.to_string(), q.to_string()),
+        None => (raw_target.to_string(), String::new()),
+    };
 
     let mut content_length = 0usize;
     for line in lines {
@@ -239,7 +252,12 @@ async fn read_http_request(stream: &mut TcpStream) -> anyhow::Result<Option<Http
     }
     body.truncate(content_length);
 
-    Ok(Some(HttpRequest { method, path, body }))
+    Ok(Some(HttpRequest {
+        method,
+        path,
+        query,
+        body,
+    }))
 }
 
 fn find_header_end(buf: &[u8]) -> Option<usize> {
@@ -268,12 +286,14 @@ fn map_games_json(games: &[GameEntry]) -> GamesListResponse {
                 id: g.id.to_string(),
                 title: g.title.clone(),
                 source: g.source,
+                app_id: g.app_id.clone(),
                 launch_target: g.launch_target.clone(),
                 has_cover: g
                     .cover_path
                     .as_deref()
                     .map(|p| Path::new(p).exists())
-                    .unwrap_or(false),
+                    .unwrap_or(false)
+                    || Path::new(&g.launch_target).is_file(),
             })
             .collect(),
     }
@@ -307,6 +327,8 @@ async fn route_request(req: HttpRequest, state: Arc<HostRuntimeState>) -> HttpRe
             let list: Vec<_> = events.iter().cloned().collect();
             HttpResponse::json(&serde_json::json!({ "events": list }))
         }
+        ("GET", "/api/store/search") => handle_store_search(&req.query).await,
+        ("POST", "/api/store/install") => handle_store_install(&state, &req.body).await,
         ("GET", p) if p.starts_with("/api/cover/") => {
             let id_str = &p["/api/cover/".len()..];
             handle_get_cover(&state, id_str).await
@@ -374,27 +396,32 @@ async fn handle_get_cover(state: &HostRuntimeState, id_str: &str) -> HttpRespons
     let Ok(id) = Uuid::parse_str(id_str) else {
         return HttpResponse::error(400, "Invalid game ID");
     };
-    let cover_path = {
+    let game_opt = {
         let games = state.games.lock().await;
-        games
-            .iter()
-            .find(|g| g.id == id)
-            .and_then(|g| g.cover_path.clone())
+        games.iter().find(|g| g.id == id).cloned()
     };
-    let Some(path_str) = cover_path else {
-        return HttpResponse::error(404, "Cover not found");
+    let Some(game) = game_opt else {
+        return HttpResponse::error(404, "Game not found");
     };
-    match tokio::fs::read(&path_str).await {
-        Ok(bytes) => {
+    if let Some(path_str) = &game.cover_path {
+        if let Ok(bytes) = tokio::fs::read(path_str).await {
             let ct = if path_str.to_ascii_lowercase().ends_with(".png") {
                 "image/png"
             } else {
                 "image/jpeg"
             };
-            HttpResponse::ok_bytes(ct, bytes)
+            return HttpResponse::ok_bytes(ct, bytes);
         }
-        Err(_) => HttpResponse::error(404, "Cover image unavailable"),
     }
+    if let Ok(Some(b64)) =
+        tokio::task::spawn_blocking(move || scanner::library_artwork(&game)).await
+    {
+        use base64::Engine;
+        if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64) {
+            return HttpResponse::ok_bytes("image/jpeg", bytes);
+        }
+    }
+    HttpResponse::error(404, "Cover image unavailable")
 }
 
 async fn handle_add_game(state: &HostRuntimeState, body: &[u8]) -> HttpResponse {
@@ -489,7 +516,7 @@ async fn handle_delete_game(state: &HostRuntimeState, id_str: &str) -> HttpRespo
 
 async fn handle_rescan_games(state: &HostRuntimeState) -> HttpResponse {
     let custom = state.cfg.lock().await.custom_games.clone();
-    let mut combined = scanner::scan_steam_library();
+    let mut combined = scanner::scan_all_libraries();
     combined.extend(custom);
     let count = combined.len();
     let resp = map_games_json(&combined);
@@ -563,13 +590,21 @@ async fn handle_update_settings(state: &HostRuntimeState, body: &[u8]) -> HttpRe
     if host_name.is_empty() || host_name.len() > 64 {
         return HttpResponse::error(400, "Host name must be between 1 and 64 characters");
     }
-    let fps = match req.default_fps {
-        0..=35 => 30,
-        36..=75 => 60,
-        76..=105 => 90,
-        _ => 120,
+    let fps = req.default_fps.clamp(15, 240);
+    let max_bitrate = req.max_bitrate_kbps.clamp(1_000, 100_000);
+    let audio_channels = match req.audio_channels.unwrap_or(2) {
+        6 => 6,
+        8 => 8,
+        _ => 2,
     };
-    let max_bitrate = req.max_bitrate_kbps.clamp(2_000, 50_000);
+    let preferred_codec = match req.preferred_codec.as_deref().unwrap_or("auto") {
+        "h264" => "h264".to_string(),
+        "hevc" => "hevc".to_string(),
+        "jpeg" => "jpeg".to_string(),
+        _ => "auto".to_string(),
+    };
+    let force_full_range = req.force_full_range.unwrap_or(false);
+    let enable_hdr = req.enable_hdr.unwrap_or(false);
     let relay_url = req
         .relay_url
         .map(|s| s.trim().to_string())
@@ -589,6 +624,10 @@ async fn handle_update_settings(state: &HostRuntimeState, body: &[u8]) -> HttpRe
             default_fps: fps,
             max_bitrate_kbps: max_bitrate,
             default_mode: req.default_mode,
+            audio_channels,
+            preferred_codec: preferred_codec.clone(),
+            force_full_range,
+            enable_hdr,
         };
         if state.persist_config {
             if let Err(err) = config::save_config(&cfg) {
@@ -602,8 +641,8 @@ async fn handle_update_settings(state: &HostRuntimeState, body: &[u8]) -> HttpRe
         .push_event(
             "INFO",
             format!(
-                "Updated host settings (name='{}', {}fps, max {} kbps, mode={:?})",
-                host_name, fps, max_bitrate, req.default_mode
+                "Updated host settings (name='{}', {}fps, max {} kbps, {}ch, codec={}, mode={:?})",
+                host_name, fps, max_bitrate, audio_channels, preferred_codec, req.default_mode
             ),
         )
         .await;
@@ -644,6 +683,151 @@ async fn handle_rescue_windows(state: &HostRuntimeState) -> HttpResponse {
     HttpResponse::json(&serde_json::json!({
         "ok": true,
         "message": format!("Checked visible windows ({moved} moved back onto primary screen).")
+    }))
+}
+
+fn extract_query_param(query: &str, key: &str) -> Option<String> {
+    for pair in query.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            if k == key {
+                return Some(percent_decode_plus(v));
+            }
+        }
+    }
+    None
+}
+
+fn percent_decode_plus(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b'%' if i + 2 < bytes.len() => {
+                if let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+                    out.push((hi << 4) | lo);
+                    i += 3;
+                    continue;
+                }
+                out.push(bytes[i]);
+                i += 1;
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn percent_encode_component(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else if b == b' ' {
+            out.push_str("%20");
+        } else {
+            out.push('%');
+            out.push_str(&format!("{b:02X}"));
+        }
+    }
+    out
+}
+
+async fn handle_store_search(query: &str) -> HttpResponse {
+    let term = extract_query_param(query, "q")
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    if term.len() < 2 {
+        return HttpResponse::json(&serde_json::json!({ "items": [] }));
+    }
+    let url = format!(
+        "https://store.steampowered.com/api/storesearch/?term={}&l=english&cc=US",
+        percent_encode_component(&term)
+    );
+    let result = tokio::task::spawn_blocking(move || -> anyhow::Result<serde_json::Value> {
+        let mut cmd = std::process::Command::new(if cfg!(windows) { "curl.exe" } else { "curl" });
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x08000000);
+        }
+        let out = cmd.args(["-sL", "--max-time", "6", &url]).output()?;
+        let val: serde_json::Value = serde_json::from_slice(&out.stdout)?;
+        Ok(val)
+    })
+    .await;
+
+    match result {
+        Ok(Ok(val)) => {
+            let items: Vec<serde_json::Value> = val
+                .get("items")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .take(15)
+                        .filter_map(|item| {
+                            let app_id = item.get("id")?.as_u64()?.to_string();
+                            let title = item.get("name")?.as_str()?.to_string();
+                            let tiny_image = item
+                                .get("tiny_image")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .to_string();
+                            Some(serde_json::json!({
+                                "app_id": app_id,
+                                "title": title,
+                                "cover": format!("https://cdn.akamai.steamstatic.com/steam/apps/{app_id}/library_600x900_2x.jpg"),
+                                "header": format!("https://cdn.akamai.steamstatic.com/steam/apps/{app_id}/header.jpg"),
+                                "tiny_image": tiny_image,
+                                "hero": format!("https://cdn.akamai.steamstatic.com/steam/apps/{app_id}/library_hero.jpg"),
+                            }))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            HttpResponse::json(&serde_json::json!({ "items": items }))
+        }
+        _ => HttpResponse::json(&serde_json::json!({ "items": [] })),
+    }
+}
+
+async fn handle_store_install(state: &HostRuntimeState, body: &[u8]) -> HttpResponse {
+    #[derive(Deserialize)]
+    struct InstallReq {
+        app_id: String,
+    }
+    let Ok(req) = serde_json::from_slice::<InstallReq>(body) else {
+        return HttpResponse::error(400, "Invalid install JSON");
+    };
+    if !scanner::trigger_steam_install(&req.app_id) {
+        return HttpResponse::error(400, "Invalid Steam App ID");
+    }
+    state
+        .push_event(
+            "INFO",
+            format!("Started Steam install for App {}", req.app_id),
+        )
+        .await;
+    HttpResponse::json(&serde_json::json!({
+        "ok": true,
+        "message": format!("Opening Steam installer for App {}...", req.app_id)
     }))
 }
 
@@ -723,6 +907,7 @@ mod tests {
             HttpRequest {
                 method: "GET".into(),
                 path: "/".into(),
+                query: String::new(),
                 body: Vec::new(),
             },
             Arc::clone(&state),
@@ -737,6 +922,7 @@ mod tests {
             HttpRequest {
                 method: "GET".into(),
                 path: "/api/status".into(),
+                query: String::new(),
                 body: Vec::new(),
             },
             Arc::clone(&state),
@@ -754,6 +940,7 @@ mod tests {
             HttpRequest {
                 method: "GET".into(),
                 path: "/api/qr.svg".into(),
+                query: String::new(),
                 body: Vec::new(),
             },
             Arc::clone(&state),
@@ -766,6 +953,7 @@ mod tests {
             HttpRequest {
                 method: "POST".into(),
                 path: "/api/games".into(),
+                query: String::new(),
                 body: br#"{"title":"Hades","exe":"C:\\Games\\Hades.exe","cover":null}"#.to_vec(),
             },
             Arc::clone(&state),
@@ -779,6 +967,7 @@ mod tests {
             HttpRequest {
                 method: "DELETE".into(),
                 path: format!("/api/games/{id}"),
+                query: String::new(),
                 body: Vec::new(),
             },
             Arc::clone(&state),

@@ -23,7 +23,7 @@
 
 <p align="center">
   <a href="https://github.com/Alwyyyy/VoyagerGC/actions/workflows/ci.yml"><img src="https://github.com/Alwyyyy/VoyagerGC/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
-  <a href="https://github.com/Alwyyyy/VoyagerGC/releases"><img src="https://github.com/Alwyyyy/VoyagerGC/releases" alt="Releases" /></a>
+  <a href="https://github.com/Alwyyyy/VoyagerGC/releases"><img src="https://img.shields.io/github/v/release/Alwyyyy/VoyagerGC?color=blue" alt="Releases" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT" /></a>
 </p>
 

@@ -1,66 +1,31 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="dark">
+<html lang="en">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Voyager GC Host Dashboard</title>
-  <link rel="icon" type="image/png" href="/favicon.png">
+  <link rel="icon" type="image/png" href="/favicon.png" />
   <style>
     :root {
-      --bg: #F8FAFC;
-      --surface: #FFFFFF;
-      --surface-2: #F1F5F9;
-      --border: #DCE2EA;
-      --border-strong: #CBD5E1;
-      --ink: #0F172A;
-      --ink-muted: #475569;
-      --nav-bg: #1D4ED8;
-      --nav-ink: #FFFFFF;
-      --nav-hover: rgba(255, 255, 255, 0.14);
-      --accent: #2563EB;
-      --accent-hover: #1D4ED8;
-      --accent-ink: #FFFFFF;
-      --ok-bg: #DBEAFE;
-      --ok-border: #60A5FA;
-      --ok-ink: #1E3A8A;
-      --warn-bg: #EFF6FF;
-      --warn-border: #3B82F6;
-      --warn-ink: #1E40AF;
-      --danger-bg: #FEE2E2;
-      --danger-border: #EF4444;
-      --danger-ink: #991B1B;
-      --radius: 8px;
+      --bg: #151619;
+      --sidebar: #1B1C20;
+      --surface: #23252B;
+      --surface-hover: #2C2F37;
+      --border: #2F333D;
+      --border-strong: #464C5A;
+      --ink: #F5F6F8;
+      --muted: #A3A8B5;
+      --play: #0E7C5A;
+      --play-hover: #12946C;
+      --accent: #34D399;
+      --danger: #DC2626;
+      --danger-soft: rgba(220, 38, 38, 0.16);
+      --danger-ink: #FCA5A5;
       --font-sans: "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
       --font-mono: "Cascadia Mono", "Consolas", ui-monospace, monospace;
     }
 
-    [data-theme="dark"] {
-      --bg: #0A0E17;
-      --surface: #121826;
-      --surface-2: #1B2436;
-      --border: #26334D;
-      --border-strong: #364769;
-      --ink: #FFFFFF;
-      --ink-muted: #94A3B8;
-      --nav-bg: #1E3A8A;
-      --nav-ink: #FFFFFF;
-      --nav-hover: rgba(255, 255, 255, 0.14);
-      --accent: #3B82F6;
-      --accent-hover: #2563EB;
-      --accent-ink: #FFFFFF;
-      --ok-bg: rgba(59, 130, 246, 0.16);
-      --ok-border: rgba(59, 130, 246, 0.5);
-      --ok-ink: #BFDBFE;
-      --warn-bg: rgba(37, 99, 235, 0.18);
-      --warn-border: rgba(96, 165, 250, 0.55);
-      --warn-ink: #DBEAFE;
-      --danger-bg: rgba(239, 68, 68, 0.16);
-      --danger-border: rgba(239, 68, 68, 0.5);
-      --danger-ink: #FCA5A5;
-    }
-
     *, *::before, *::after { box-sizing: border-box; }
-
     html, body {
       margin: 0;
       padding: 0;
@@ -68,1007 +33,1824 @@
       background: var(--bg);
       color: var(--ink);
       font-family: var(--font-sans);
-      font-size: 15px;
-      line-height: 1.5;
+      font-size: 14px;
+      line-height: 1.45;
+      overflow-x: hidden;
     }
 
-    a[href], button, select, label[for] { cursor: pointer; }
-    button:disabled { cursor: not-allowed; opacity: 0.6; }
-    :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    button, a[href], select, label[for], input[type="checkbox"] { cursor: pointer; }
+    button:disabled { cursor: not-allowed; opacity: 0.55; }
+    :focus-visible { outline: 2px solid #FFFFFF; outline-offset: 2px; }
 
-    /* Apollo-style clean top horizontal navbar */
-    .navbar {
-      background: var(--nav-bg);
-      color: var(--nav-ink);
+    .app-shell {
+      display: flex;
+      min-height: 100dvh;
+      width: 100%;
+    }
+
+    /* Xbox-style left sidebar */
+    .sidebar {
+      width: 236px;
+      flex-shrink: 0;
+      background: var(--sidebar);
+      border-right: 1px solid #262931;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      padding: 14px 12px;
       position: sticky;
       top: 0;
-      z-index: 30;
-      border-bottom: 1px solid rgba(0, 0, 0, 0.1);
+      height: 100dvh;
+      overflow-y: auto;
+      z-index: 25;
+      transition: width 160ms ease;
     }
+    .sidebar.collapsed { width: 72px; padding: 14px 10px; }
+    .sidebar.collapsed .sb-hide { display: none; }
 
-    .navbar-inner {
-      max-width: 1060px;
-      margin: 0 auto;
-      padding: 8px 20px;
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      flex-wrap: wrap;
-    }
-
-    .nav-brand {
-      display: inline-flex;
-      align-items: center;
-      gap: 10px;
-      margin-right: 12px;
-      font-weight: 800;
-      font-size: 16px;
-      color: var(--nav-ink);
-      text-decoration: none;
-    }
-
-    .nav-brand img {
-      width: 30px;
-      height: 30px;
-      border-radius: 6px;
-      display: block;
-    }
-
-    .nav-links {
-      display: flex;
-      align-items: center;
-      gap: 4px;
-      flex-wrap: wrap;
-      flex: 1;
-    }
-
-    .nav-btn {
-      min-height: 40px;
-      padding: 6px 12px;
-      border: 0;
-      border-radius: 6px;
-      background: transparent;
-      color: var(--nav-ink);
-      font-family: inherit;
-      font-size: 14px;
-      font-weight: 500;
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      transition: background 120ms ease;
-    }
-
-    .nav-btn:hover { background: var(--nav-hover); }
-    .nav-btn.active {
-      background: rgba(17, 24, 39, 0.14);
-      font-weight: 700;
-    }
-
-    .page-wrap {
-      max-width: 980px;
-      margin: 0 auto;
-      padding: 28px 20px 48px;
-    }
-
-    .hero-title {
-      margin: 0 0 6px;
-      font-size: 32px;
-      font-weight: 700;
-      letter-spacing: -0.02em;
-    }
-
-    .hero-sub {
-      margin: 0 0 22px;
-      color: var(--ink-muted);
-      font-size: 15px;
-    }
-
-    .view-panel { display: none; }
-    .view-panel.active { display: block; }
-
-    .card {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: var(--radius);
-      padding: 22px 24px;
-      margin-bottom: 20px;
-    }
-
-    .card-head {
+    .sb-top {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 12px;
-      flex-wrap: wrap;
-      margin-bottom: 14px;
-    }
-
-    .card h2 {
-      margin: 0;
-      font-size: 20px;
-      font-weight: 700;
-    }
-
-    .card-desc {
-      margin: 4px 0 0;
-      color: var(--ink-muted);
-      font-size: 14px;
-    }
-
-    .banner {
-      padding: 13px 16px;
-      border-radius: 6px;
-      border: 1px solid var(--ok-border);
-      background: var(--ok-bg);
-      color: var(--ok-ink);
-      font-size: 14px;
-      font-weight: 500;
+      gap: 6px;
       margin-bottom: 16px;
     }
+    .sidebar.collapsed .sb-top { justify-content: center; }
 
-    .banner.warn {
-      border-color: var(--warn-border);
-      background: var(--warn-bg);
-      color: var(--warn-ink);
+    .status-chip {
+      min-height: 46px;
+      padding: 4px 8px;
+      border-radius: 10px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--ink);
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 13px;
+      font-weight: 600;
+      text-align: left;
+      transition: background-color 140ms ease, transform 120ms ease;
+    }
+    .status-chip:hover { background: var(--surface-hover); }
+    .status-chip:active { transform: scale(0.98); }
+    .pc-avatar {
+      position: relative;
+      width: 36px;
+      height: 36px;
+      border-radius: 999px;
+      background: #282C35;
+      border: 1px solid #3E4452;
+      color: #F5F6F8;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .pc-avatar .dot {
+      position: absolute;
+      right: -1px;
+      bottom: -1px;
+      width: 10px;
+      height: 10px;
+      border: 2px solid var(--sidebar);
+    }
+    .pc-meta { display: flex; flex-direction: column; min-width: 0; }
+    .pc-sub { font-size: 11px; font-weight: 500; color: var(--muted); }
+    .dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 999px;
+      background: var(--accent);
+      flex-shrink: 0;
+    }
+    .dot.offline { background: var(--danger); }
+
+    .nav-list {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .nav-btn {
+      width: 100%;
+      min-height: 44px;
+      padding: 0 12px;
+      border: 0;
+      border-radius: 8px;
+      background: transparent;
+      color: #C7CBD6;
+      font: inherit;
+      font-weight: 500;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      text-align: left;
+      transition: background-color 120ms ease, color 120ms ease;
+    }
+    .sidebar.collapsed .nav-btn { justify-content: center; padding: 0; }
+    .nav-btn:hover { background: var(--surface-hover); color: #FFFFFF; }
+    .nav-btn[aria-current="page"] {
+      background: #2C2F37;
+      color: #FFFFFF;
+      font-weight: 600;
     }
 
-    .banner.error {
-      border-color: var(--danger-border);
-      background: var(--danger-bg);
-      color: var(--danger-ink);
+    .sb-section {
+      margin-top: 18px;
+      padding-top: 14px;
+      border-top: 1px solid #2A2D35;
+    }
+    .sb-label {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 0 8px 8px;
+      font-size: 12px;
+      font-weight: 600;
+      color: #D7DBE5;
+    }
+    .recent-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .recent-row {
+      width: 100%;
+      min-height: 52px;
+      padding: 6px 8px;
+      border-radius: 8px;
+      border: 1px solid transparent;
+      background: rgba(35, 37, 43, 0.9);
+      color: var(--ink);
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      text-align: left;
+      font: inherit;
+    }
+    .recent-row:hover { background: var(--surface-hover); border-color: #3E4350; }
+    .recent-thumb {
+      width: 40px;
+      height: 40px;
+      border-radius: 6px;
+      object-fit: cover;
+      background: #2A2E38;
+      flex-shrink: 0;
+      display: grid;
+      place-items: center;
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--accent);
+      overflow: hidden;
+    }
+    .recent-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .recent-meta { min-width: 0; flex: 1; }
+    .recent-title { font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .recent-sub { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+    /* Main content pane with atmospheric dynamic hero banner */
+    .main-wrap {
+      flex: 1;
+      min-width: 0;
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      background: var(--bg);
     }
 
-    .toast {
-      display: none;
+    .hero-backdrop {
+      position: absolute;
+      inset: 0 0 auto 0;
+      height: 390px;
+      overflow: hidden;
+      pointer-events: none;
+      z-index: 0;
+      background: linear-gradient(125deg, #1B2938 0%, #172729 50%, #1A1B22 100%);
+    }
+    @keyframes viewEnter {
+      from { opacity: 0; transform: translateY(10px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    @keyframes modalIn {
+      from { opacity: 0; transform: scale(0.95) translateY(6px); }
+      to { opacity: 1; transform: scale(1) translateY(0); }
+    }
+    @keyframes toastIn {
+      from { opacity: 0; transform: translateY(10px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    .view-animate {
+      animation: viewEnter 220ms cubic-bezier(0.16, 1, 0.3, 1);
+    }
+
+    .hero-backdrop img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      opacity: 0.72;
+      display: block;
+      transition: opacity 320ms cubic-bezier(0.16, 1, 0.3, 1), transform 420ms cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    .hero-backdrop::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      background:
+        linear-gradient(180deg, rgba(21, 22, 25, 0.25) 0%, rgba(21, 22, 25, 0.72) 62%, #151619 100%),
+        linear-gradient(90deg, rgba(21, 22, 25, 0.72) 0%, transparent 55%);
+    }
+
+    .topbar {
+      position: relative;
+      z-index: 15;
+      display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 12px;
-      padding: 12px 16px;
-      border-radius: 6px;
-      margin-bottom: 18px;
-      border: 1px solid var(--ok-border);
-      background: var(--ok-bg);
-      color: var(--ok-ink);
-      font-size: 14px;
+      padding: 16px 28px 10px;
     }
-
-    .toast.visible { display: flex; }
-    .toast.error {
-      border-color: var(--danger-border);
-      background: var(--danger-bg);
-      color: var(--danger-ink);
+    .topbar-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex: 1;
+      min-width: 0;
     }
-
-    .btn {
+    .search-box {
+      position: relative;
+      flex: 1;
+      max-width: 440px;
+    }
+    .search-box svg {
+      position: absolute;
+      left: 14px;
+      top: 50%;
+      transform: translateY(-50%);
+      color: #C7CBD6;
+      pointer-events: none;
+    }
+    .search-input {
+      width: 100%;
       min-height: 40px;
-      padding: 8px 15px;
-      border-radius: 6px;
-      border: 1px solid var(--border-strong);
-      background: var(--surface-2);
-      color: var(--ink);
-      font-family: inherit;
-      font-size: 14px;
+      padding: 0 14px 0 40px;
+      border-radius: 999px;
+      border: 1px solid #3C414E;
+      background: rgba(35, 37, 43, 0.85);
+      color: #FFFFFF;
+      font: inherit;
+    }
+    .search-input::placeholder { color: var(--muted); }
+    .search-input:focus { border-color: #FFFFFF; }
+
+    .topbar-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    .btn-ghost {
+      min-height: 40px;
+      padding: 0 14px;
+      border-radius: 8px;
+      border: 1px solid #3C414E;
+      background: rgba(35, 37, 43, 0.85);
+      color: #FFFFFF;
+      font: inherit;
+      font-size: 13px;
       font-weight: 600;
-      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .btn-ghost:hover { background: var(--surface-hover); }
+
+    .btn-pill {
+      min-height: 40px;
+      padding: 0 14px;
+      border-radius: 999px;
+      border: 1px solid #3C414E;
+      background: rgba(35, 37, 43, 0.85);
+      color: #FFFFFF;
+      font: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .btn-pill:hover { background: var(--surface-hover); }
+
+    .btn-play {
+      min-height: 44px;
+      min-width: 148px;
+      padding: 0 28px;
+      border-radius: 6px;
+      border: 0;
+      background: var(--play);
+      color: #FFFFFF;
+      font: inherit;
+      font-size: 14px;
+      font-weight: 700;
       display: inline-flex;
       align-items: center;
       justify-content: center;
       gap: 8px;
-      white-space: nowrap;
     }
+    .btn-play:hover { background: var(--play-hover); }
 
-    .btn:hover:not(:disabled) { filter: brightness(0.95); }
-
-    .btn-primary {
-      background: var(--accent);
-      border-color: var(--accent);
-      color: var(--accent-ink);
-    }
-
-    .btn-primary:hover:not(:disabled) {
-      background: var(--accent-hover);
-      border-color: var(--accent-hover);
-      filter: none;
-    }
-
-    .btn-green {
-      background: #1D4ED8;
-      border-color: #1D4ED8;
+    .btn-icon {
+      min-width: 44px;
+      min-height: 44px;
+      border-radius: 6px;
+      border: 1px solid #3C414E;
+      background: #2C2F38;
       color: #FFFFFF;
-    }
-
-    .btn-danger {
-      background: var(--danger-bg);
-      border-color: var(--danger-border);
-      color: var(--danger-ink);
-    }
-
-    .btn-row {
-      display: flex;
-      gap: 10px;
-      flex-wrap: wrap;
-      align-items: center;
-    }
-
-    .kv-list {
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-    }
-
-    .kv-row {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      gap: 12px;
-      padding-bottom: 10px;
-      border-bottom: 1px solid var(--border);
-      font-size: 14px;
-    }
-
-    .kv-row:last-child { padding-bottom: 0; border-bottom: 0; }
-    .kv-key { color: var(--ink-muted); }
-    .kv-val {
-      font-family: var(--font-mono);
-      font-size: 13px;
-      text-align: right;
-      word-break: break-word;
-    }
-
-    .pill {
-      display: inline-block;
-      padding: 2px 9px;
-      border-radius: 4px;
-      font-size: 12px;
-      font-weight: 700;
-      font-family: var(--font-sans);
-    }
-
-    .pill-ok { background: var(--ok-bg); color: var(--ok-ink); }
-    .pill-warn { background: var(--warn-bg); color: var(--warn-ink); }
-
-    .setup-notice {
-      display: none;
-      border: 1px solid var(--warn-border);
-      background: var(--warn-bg);
-      color: var(--warn-ink);
-      border-radius: var(--radius);
-      padding: 18px 20px;
-      margin-bottom: 20px;
-    }
-
-    .setup-notice.visible { display: block; }
-
-    .setup-row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 12px;
-      flex-wrap: wrap;
-      background: var(--surface);
-      color: var(--ink);
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      padding: 12px 14px;
-      margin-top: 10px;
-    }
-
-    .setup-row strong { display: block; font-size: 14px; }
-    .setup-row span { display: block; font-size: 13px; color: var(--ink-muted); }
-
-    .qr-box {
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      gap: 16px;
-      padding: 16px 0;
-    }
-
-    .qr-img-wrap {
-      background: #FFFFFF;
-      padding: 18px;
-      border-radius: 10px;
-      border: 1px solid var(--border);
-    }
-
-    .qr-img-wrap img {
-      display: block;
-      width: 280px;
-      height: 280px;
-      max-width: 100%;
-      height: auto;
-    }
-
-    .field-label {
-      display: block;
-      font-size: 13px;
-      font-weight: 600;
-      margin-bottom: 6px;
-    }
-
-    .input, .select {
-      width: 100%;
-      min-height: 42px;
-      padding: 8px 12px;
-      border-radius: 6px;
-      border: 1px solid var(--border-strong);
-      background: var(--surface-2);
-      color: var(--ink);
-      font-family: inherit;
-      font-size: 14px;
-    }
-
-    .input.mono { font-family: var(--font-mono); font-size: 12px; }
-
-    .input-row {
-      display: flex;
-      gap: 8px;
-      width: 100%;
-      max-width: 680px;
-    }
-
-    .toolbar {
-      display: flex;
-      gap: 10px;
-      flex-wrap: wrap;
-      align-items: flex-end;
-      margin-bottom: 18px;
-    }
-
-    .toolbar-grow { flex: 1 1 220px; }
-    .toolbar-sel { flex: 0 1 220px; }
-
-    .games-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
-      gap: 16px;
-    }
-
-    .game-card {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: var(--radius);
-      overflow: hidden;
-      display: flex;
-      flex-direction: column;
-    }
-
-    .game-cover {
-      aspect-ratio: 16 / 9;
-      background: var(--surface-2);
-      border-bottom: 1px solid var(--border);
-      display: flex;
+      display: inline-flex;
       align-items: center;
       justify-content: center;
-      overflow: hidden;
+    }
+    .btn-icon:hover { background: #393D49; }
+
+    .btn-danger {
+      min-height: 44px;
+      padding: 0 16px;
+      border-radius: 6px;
+      border: 1px solid rgba(220, 38, 38, 0.65);
+      background: var(--danger-soft);
+      color: var(--danger-ink);
+      font: inherit;
+      font-size: 13px;
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .btn-danger:hover { background: rgba(220, 38, 38, 0.28); }
+
+    .content {
+      position: relative;
+      z-index: 10;
+      flex: 1;
+      padding: 12px 28px 40px;
     }
 
-    .game-cover img {
+    .home-spacer { padding-top: 165px; }
+    .section-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+    .section-title {
+      margin: 0;
+      font-size: 19px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+
+    /* Full-bleed Xbox square cover grid */
+    .cover-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+      gap: 14px;
+    }
+    .cover-tile {
+      position: relative;
+      aspect-ratio: 1 / 1;
+      padding: 0;
+      border: 2px solid transparent;
+      border-radius: 8px;
+      overflow: hidden;
+      background: #1C1F26;
+      color: #FFFFFF;
+      text-align: left;
+      transition: transform 200ms cubic-bezier(0.16, 1, 0.3, 1), border-color 160ms ease, box-shadow 200ms ease;
+    }
+    .cover-tile:hover, .cover-tile:focus-visible {
+      border-color: #FFFFFF;
+      transform: translateY(-4px) scale(1.03);
+      box-shadow: 0 18px 36px rgba(0, 0, 0, 0.6);
+      z-index: 2;
+    }
+    .cover-tile:active {
+      transform: scale(0.975);
+    }
+    .cover-tile img {
+      position: absolute;
+      inset: 0;
       width: 100%;
       height: 100%;
       object-fit: cover;
       display: block;
+      transition: transform 280ms cubic-bezier(0.16, 1, 0.3, 1);
     }
-
-    .game-mono {
-      font-size: 24px;
+    .cover-tile:hover img {
+      transform: scale(1.05);
+    }
+    .cover-fallback {
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(155deg, #21252E 0%, #17191F 100%);
+    }
+    .cover-fallback strong {
+      font-size: 16px;
       font-weight: 800;
-      color: var(--ink-muted);
+      line-height: 1.2;
+      display: -webkit-box;
+      -webkit-line-clamp: 3;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+      margin-bottom: 24px;
     }
-
-    .game-body {
-      padding: 12px 14px;
+    .cover-scrim {
+      position: absolute;
+      inset: auto 0 0 0;
+      height: 64px;
+      background: linear-gradient(180deg, transparent, rgba(0, 0, 0, 0.84));
+      pointer-events: none;
+    }
+    .cover-badges {
+      position: absolute;
+      left: 10px;
+      right: 10px;
+      bottom: 8px;
       display: flex;
-      flex-direction: column;
-      gap: 8px;
-      flex: 1;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      pointer-events: none;
+    }
+    .cover-name-bar {
+      position: absolute;
+      left: 10px;
+      right: 10px;
+      bottom: 30px;
+      font-size: 12px;
+      font-weight: 700;
+      text-shadow: 0 1px 4px rgba(0, 0, 0, 0.9);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      pointer-events: none;
+    }
+    .badge-pad {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 3px 6px;
+      border-radius: 4px;
+      background: rgba(0, 0, 0, 0.55);
+      color: #F5F6F8;
+      font-size: 11px;
     }
 
-    .game-src { font-size: 12px; color: var(--ink-muted); }
-    .game-name { margin: 0; font-size: 15px; font-weight: 700; }
-
-    .game-actions {
-      margin-top: auto;
+    /* Underline tabs & filter pills (Library Image 2) */
+    .tab-row {
       display: flex;
-      gap: 8px;
+      align-items: center;
+      gap: 24px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+      margin-bottom: 16px;
+    }
+    .tab-btn {
+      min-height: 44px;
+      padding: 0 2px;
+      border: 0;
+      border-bottom: 2px solid transparent;
+      background: transparent;
+      color: var(--muted);
+      font: inherit;
+      font-size: 14px;
+      font-weight: 700;
+    }
+    .tab-btn:hover { color: #FFFFFF; }
+    .tab-btn[aria-selected="true"] {
+      color: #FFFFFF;
+      border-bottom-color: #FFFFFF;
     }
 
-    .game-actions .btn { flex: 1; }
+    .filter-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .filter-pills { display: flex; flex-wrap: wrap; gap: 8px; }
+    .chip-filter {
+      min-height: 38px;
+      padding: 0 16px;
+      border-radius: 999px;
+      border: 1px solid #353945;
+      background: #252830;
+      color: #D7DBE5;
+      font: inherit;
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .chip-filter:hover { background: #30343F; color: #FFFFFF; }
+    .chip-filter[aria-pressed="true"] {
+      background: #F5F6F8;
+      border-color: #F5F6F8;
+      color: #151619;
+    }
+
+    .select-box {
+      min-height: 40px;
+      padding: 0 12px;
+      border-radius: 8px;
+      border: 1px solid #3C414E;
+      background: rgba(35, 37, 43, 0.92);
+      color: #FFFFFF;
+      font: inherit;
+      font-size: 12px;
+      font-weight: 600;
+    }
+
+    /* Quick action cards & detail panels */
+    .panel-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 14px;
+    }
+    .card {
+      background: rgba(35, 37, 43, 0.92);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 18px;
+    }
+    .detail-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+      gap: 16px;
+    }
+    .mode-option {
+      width: 100%;
+      min-height: 52px;
+      padding: 10px 14px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: #181A1F;
+      color: var(--ink);
+      text-align: left;
+      font: inherit;
+      display: block;
+      margin-bottom: 8px;
+    }
+    .mode-option:hover { border-color: var(--border-strong); }
+    .mode-option[aria-pressed="true"] {
+      background: rgba(14, 124, 90, 0.22);
+      border-color: var(--accent);
+    }
+
+    .cap-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .cap-pill {
+      padding: 6px 12px;
+      border-radius: 999px;
+      background: #181A1F;
+      border: 1px solid #353945;
+      font-size: 12px;
+      color: #E2E5ED;
+    }
 
     .form-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-      gap: 16px;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 14px;
+    }
+    .field label {
+      display: block;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--muted);
+      margin-bottom: 6px;
+    }
+    .field input, .field select {
+      width: 100%;
+      min-height: 44px;
+      padding: 0 12px;
+      border-radius: 8px;
+      border: 1px solid #3C414E;
+      background: #151619;
+      color: #FFFFFF;
+      font: inherit;
     }
 
-    .empty-box {
-      padding: 20px;
-      border: 1px dashed var(--border-strong);
+    .qr-box {
+      width: 196px;
+      height: 196px;
+      background: #FFFFFF;
+      border-radius: 10px;
+      padding: 10px;
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+    }
+    .qr-box img { width: 100%; height: 100%; display: block; }
+
+    .log-list {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      max-height: 460px;
+      overflow-y: auto;
+    }
+    .log-row {
+      padding: 8px 10px;
       border-radius: 6px;
-      color: var(--ink-muted);
-      font-size: 14px;
+      background: #181A1F;
+      border: 1px solid #2A2D35;
+      word-break: break-word;
     }
 
-    .table-wrap {
-      overflow-x: auto;
-      border: 1px solid var(--border);
-      border-radius: 6px;
-    }
-
-    table { width: 100%; border-collapse: collapse; font-size: 13px; }
-    th, td { padding: 10px 12px; text-align: left; border-bottom: 1px solid var(--border); }
-    th { background: var(--surface-2); color: var(--ink-muted); font-weight: 600; }
-    tr:last-child td { border-bottom: 0; }
-    td.mono { font-family: var(--font-mono); white-space: nowrap; }
-
+    /* Modal */
     .modal-backdrop {
       position: fixed;
       inset: 0;
-      background: rgba(0, 0, 0, 0.55);
+      z-index: 60;
+      background: rgba(0, 0, 0, 0.74);
       display: none;
       align-items: center;
       justify-content: center;
       padding: 16px;
-      z-index: 50;
     }
-
     .modal-backdrop.open { display: flex; }
-
     .modal-card {
       width: 100%;
-      max-width: 460px;
-      background: var(--surface);
-      border: 1px solid var(--border-strong);
-      border-radius: 10px;
-      padding: 22px;
+      max-width: 480px;
+      background: #23252B;
+      border: 1px solid #3E4452;
+      border-radius: 12px;
+      padding: 20px;
+      animation: modalIn 180ms cubic-bezier(0.16, 1, 0.3, 1);
     }
 
-    .modal-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      margin-bottom: 14px;
+    .toast {
+      position: fixed;
+      right: 20px;
+      bottom: 20px;
+      z-index: 70;
+      display: none;
+      padding: 12px 16px;
+      border-radius: 8px;
+      background: #23252B;
+      border: 1px solid var(--accent);
+      color: #FFFFFF;
+      font-size: 13px;
+      font-weight: 600;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+    }
+    .toast.show { display: block; animation: toastIn 180ms cubic-bezier(0.16, 1, 0.3, 1); }
+
+    /* Mobile bottom nav (hidden on desktop) */
+    .mobile-nav {
+      display: none;
     }
 
-    .modal-head h2 { margin: 0; font-size: 18px; }
+    @media (max-width: 900px) {
+      .detail-grid { grid-template-columns: 1fr; }
+    }
 
-    @media (max-width: 640px) {
-      .hero-title { font-size: 25px; }
-      .input-row { flex-direction: column; }
+    @media (max-width: 767px) {
+      .sidebar { display: none; }
+      .topbar { padding: 12px 14px 8px; flex-wrap: wrap; }
+      .topbar-left { flex: 1 1 100%; }
+      .topbar-right { width: 100%; justify-content: space-between; }
+      .content { padding: 10px 14px 86px; }
+      .home-spacer { padding-top: 96px; }
+      .cover-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+      .mobile-nav {
+        display: grid;
+        grid-template-columns: repeat(5, 1fr);
+        position: fixed;
+        inset: auto 0 0 0;
+        z-index: 40;
+        background: #1B1C20;
+        border-top: 1px solid #2A2D35;
+        padding: 6px 6px calc(6px + env(safe-area-inset-bottom));
+      }
+      .mobile-nav button {
+        min-height: 48px;
+        border: 0;
+        border-radius: 8px;
+        background: transparent;
+        color: var(--muted);
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 3px;
+        font: inherit;
+        font-size: 11px;
+        font-weight: 600;
+      }
+      .mobile-nav button[aria-current="page"] {
+        background: #2C2F37;
+        color: #FFFFFF;
+      }
+      .toast { bottom: 78px; right: 12px; left: 12px; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { transition: none !important; animation: none !important; }
     }
   </style>
 </head>
 <body>
-  <header class="navbar">
-    <div class="navbar-inner">
-      <a href="#home" class="nav-brand" data-view-link="home">
-        <img src="/favicon.png" width="30" height="30" alt="Voyager GC">
-        <span>Voyager GC</span>
-      </a>
-      <nav class="nav-links" aria-label="Main navigation">
-        <button type="button" class="nav-btn active" data-view="home">Home</button>
-        <button type="button" class="nav-btn" data-view="pair">Pair QR</button>
-        <button type="button" class="nav-btn" data-view="apps">Applications</button>
-        <button type="button" class="nav-btn" data-view="config">Configuration</button>
-        <button type="button" class="nav-btn" data-view="troubleshoot">Troubleshooting</button>
-      </nav>
-      <button id="themeBtn" type="button" class="nav-btn" aria-label="Switch theme">Light Theme</button>
-    </div>
-  </header>
-
-  <main class="page-wrap">
-    <div id="toast" class="toast" role="status" aria-live="polite">
-      <span id="toastText"></span>
-      <button id="toastClose" type="button" class="btn" style="min-height:32px;padding:2px 10px;">OK</button>
-    </div>
-
-    <!-- HOME VIEW -->
-    <section id="view-home" class="view-panel active">
-      <h1 class="hero-title">Hello, Voyager GC!</h1>
-      <p class="hero-sub">Personal game cloud host for Android over local Wi-Fi and direct P2P internet.</p>
-
-      <div id="driverSetupNotice" class="setup-notice" role="region" aria-label="Missing drivers">
-        <div class="card-head" style="margin-bottom:6px;">
-          <h2 style="font-size:17px;">Recommended Driver Setup</h2>
-          <button id="recheckDriversBtn" type="button" class="btn">Re-check Drivers</button>
+  <div class="app-shell">
+    <aside id="sidebar" class="sidebar" aria-label="Primary navigation">
+      <div>
+        <div class="sb-top">
+          <button type="button" class="status-chip" onclick="openQrModal()" aria-label="PC Host profile and status">
+            <span class="pc-avatar">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2" stroke="currentColor" stroke-width="1.9"/><path d="M8 20h8M12 16v4" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>
+              <span id="sbDot" class="dot"></span>
+            </span>
+            <span class="pc-meta sb-hide">
+              <span id="sbHost">Connecting...</span>
+              <span class="pc-sub">Windows PC</span>
+            </span>
+          </button>
+          <button type="button" class="btn-icon sb-hide" style="min-width:36px;min-height:36px;background:transparent;border-color:transparent;" onclick="openQrModal()" aria-label="Show pairing QR">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1" stroke="currentColor" stroke-width="1.8"/><rect x="14" y="3" width="7" height="7" rx="1" stroke="currentColor" stroke-width="1.8"/><rect x="3" y="14" width="7" height="7" rx="1" stroke="currentColor" stroke-width="1.8"/><path d="M14 14h3v3h-3v-3Zm4 4h3v3h-3v-3Zm-4 3h2" stroke="currentColor" stroke-width="1.8"/></svg>
+          </button>
         </div>
-        <div style="font-size:13px;">Install the missing Windows driver(s) below so gamepad input and virtual display modes work cleanly.</div>
-        <div id="setupVigemRow" class="setup-row" style="display:none;">
-          <div>
-            <strong>ViGEmBus Driver (Not Installed)</strong>
-            <span>Needed for Bluetooth controllers and Android Touch Gamepad to work inside PC games.</span>
+
+        <nav class="nav-list">
+          <button type="button" class="nav-btn" data-nav="home" aria-label="Home" onclick="navigate('home')">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 10.5L12 4l8 6.5V20a1 1 0 0 1-1 1h-5v-6h-4v6H5a1 1 0 0 1-1-1v-9.5Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
+            <span class="sb-hide">Home</span>
+          </button>
+          <button type="button" class="nav-btn" data-nav="library" aria-label="Library" onclick="navigate('library')">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 5h4v14H4V5Zm6 0h4v14h-4V5Zm6.2 1.2L20 5l-2.2 14-3.8-.9 2.2-11.9Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
+            <span class="sb-hide">Library</span>
+          </button>
+          <button type="button" class="nav-btn" data-nav="pairing" aria-label="Pair Device" onclick="navigate('pairing')">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1" stroke="currentColor" stroke-width="1.8"/><rect x="14" y="3" width="7" height="7" rx="1" stroke="currentColor" stroke-width="1.8"/><rect x="3" y="14" width="7" height="7" rx="1" stroke="currentColor" stroke-width="1.8"/><path d="M14 14h3v3h-3v-3Zm4 4h3v3h-3v-3Z" stroke="currentColor" stroke-width="1.8"/></svg>
+            <span class="sb-hide">Pair Device</span>
+          </button>
+          <button type="button" class="nav-btn" data-nav="settings" aria-label="Settings" onclick="navigate('settings')">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="3" stroke="currentColor" stroke-width="1.8"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3h.1a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8v.1a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z" stroke="currentColor" stroke-width="1.5"/></svg>
+            <span class="sb-hide">Settings</span>
+          </button>
+          <button type="button" class="nav-btn" data-nav="logs" aria-label="Activity" onclick="navigate('logs')">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M5 7h14M5 12h14M5 17h9" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+            <span class="sb-hide">Activity</span>
+          </button>
+        </nav>
+
+        <div class="sb-section sb-hide">
+          <div class="sb-label">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="8" stroke="currentColor" stroke-width="1.8"/><path d="M12 8v4l2.5 2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+            <span>Recents</span>
           </div>
-          <a href="https://github.com/nefarius/ViGEmBus/releases" target="_blank" rel="noopener noreferrer" class="btn btn-primary">Download ViGEmBus</a>
-        </div>
-        <div id="setupSudoRow" class="setup-row" style="display:none;">
-          <div>
-            <strong>SudoVDA Virtual Display (Optional)</strong>
-            <span>Needed for Private (Monitor Off) and Ghost modes. Desktop Mirror still works without it.</span>
-          </div>
-          <a href="https://github.com/ClassicOldSong/Apollo/releases" target="_blank" rel="noopener noreferrer" class="btn">Download SudoVDA</a>
+          <div id="recentList" class="recent-list"></div>
         </div>
       </div>
 
-      <article class="card">
-        <div class="card-head">
-          <h2>Host Status</h2>
-          <button id="stopStreamBtn" type="button" class="btn btn-danger" style="display:none;">Stop Active Stream</button>
-        </div>
-        <div id="statusBanner" class="banner">Connecting to Voyager GC host...</div>
-        <div class="kv-list">
-          <div class="kv-row"><span class="kv-key">Host Name</span><span class="kv-val" id="kvHostName">Loading...</span></div>
-          <div class="kv-row"><span class="kv-key">LAN UDP Endpoint</span><span class="kv-val" id="kvLan">Loading...</span></div>
-          <div class="kv-row"><span class="kv-key">WAN P2P (STUN)</span><span class="kv-val" id="kvWan">Loading...</span></div>
-          <div class="kv-row"><span class="kv-key">Hardware Encoder</span><span class="kv-val" id="kvEncoder">Loading...</span></div>
-          <div class="kv-row"><span class="kv-key">ViGEmBus (Controller)</span><span class="kv-val" id="kvVigem">Loading...</span></div>
-          <div class="kv-row"><span class="kv-key">SudoVDA (Virtual Display)</span><span class="kv-val" id="kvSudo">Loading...</span></div>
-          <div class="kv-row"><span class="kv-key">Displays</span><span class="kv-val" id="kvDisplays">Loading...</span></div>
-          <div class="kv-row"><span class="kv-key">Active Client</span><span class="kv-val" id="kvClient">Idle (waiting for Android app)</span></div>
-        </div>
-      </article>
+      <button type="button" id="collapseBtn" class="nav-btn" onclick="toggleSidebar()" aria-expanded="true" aria-label="Toggle sidebar">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M15 6l-6 6 6 6M5 5v14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <span class="sb-hide">Collapse</span>
+      </button>
+    </aside>
 
-      <article class="card">
-        <div class="card-head">
-          <div>
-            <h2>Clients</h2>
-            <p class="card-desc">Pair your Android phone once via QR code. After pairing, it auto-connects over Wi-Fi or mobile internet.</p>
-          </div>
-        </div>
-        <div class="btn-row">
-          <button type="button" class="btn btn-primary" data-view-jump="pair">Show Pairing QR</button>
-          <a href="https://github.com/Alwyyyy/VoyagerGC/releases" target="_blank" rel="noopener noreferrer" class="btn btn-green">Android [ Voyager GC APK ]</a>
-          <button type="button" class="btn" data-view-jump="apps">Open Applications</button>
-        </div>
-      </article>
-    </section>
-
-    <!-- PAIR QR VIEW -->
-    <section id="view-pair" class="view-panel">
-      <h1 class="hero-title">Pair Android Phone</h1>
-      <p class="hero-sub">Open Voyager GC on your phone and tap Scan QR. You only need to do this once.</p>
-      <article class="card">
-        <div class="qr-box">
-          <div class="qr-img-wrap">
-            <img id="qrImg" src="/api/qr.svg" width="280" height="280" fetchpriority="high" alt="Voyager GC Pairing QR Code">
-          </div>
-          <div class="input-row">
-            <input id="ticketUriInput" class="input mono" type="text" readonly value="Loading...">
-            <button id="copyUriBtn" type="button" class="btn btn-primary">Copy URI</button>
-          </div>
-        </div>
-      </article>
-    </section>
-
-    <!-- APPLICATIONS VIEW -->
-    <section id="view-apps" class="view-panel">
-      <h1 class="hero-title">Applications</h1>
-      <p class="hero-sub">Steam games are detected automatically. You can also add any Windows .exe file manually.</p>
-      <div class="toolbar">
-        <div class="toolbar-grow">
-          <label class="field-label" for="gameSearch">Filter Games</label>
-          <input id="gameSearch" class="input" type="search" placeholder="Search title...">
-        </div>
-        <div class="toolbar-sel">
-          <label class="field-label" for="launchModeSel">Launch Mode</label>
-          <select id="launchModeSel" class="select">
-            <option value="PrivateMonitorOff">Private (Monitor Off)</option>
-            <option value="GhostBackground">Ghost (Second Screen)</option>
-            <option value="Desktop">Desktop Mirror</option>
-          </select>
-        </div>
-        <button id="rescanBtn" type="button" class="btn">Rescan Steam</button>
-        <button id="addGameOpenBtn" type="button" class="btn btn-primary">+ Add Application</button>
+    <div class="main-wrap">
+      <div id="heroBackdrop" class="hero-backdrop" aria-hidden="true">
+        <img id="heroImg" alt="" width="1280" height="390" fetchpriority="high" style="opacity:0;" />
       </div>
-      <div id="gamesEmpty" class="empty-box" style="display:none;">No games found. Install Steam titles or click + Add Application.</div>
-      <div id="gamesGrid" class="games-grid"></div>
-    </section>
 
-    <!-- CONFIGURATION VIEW -->
-    <section id="view-config" class="view-panel">
-      <h1 class="hero-title">Configuration</h1>
-      <p class="hero-sub">Changes are saved directly to host-config.json on this PC.</p>
-      <article class="card">
-        <form id="settingsForm">
-          <div class="form-grid">
-            <div>
-              <label class="field-label" for="setHostName">Host Name</label>
-              <input id="setHostName" class="input" type="text" required maxlength="64">
-            </div>
-            <div>
-              <label class="field-label" for="setFps">Default Target FPS</label>
-              <select id="setFps" class="select">
-                <option value="30">30 FPS (Battery &amp; WAN)</option>
-                <option value="60">60 FPS (Standard)</option>
-                <option value="90">90 FPS (High Refresh)</option>
-                <option value="120">120 FPS (120Hz Panel)</option>
-              </select>
-            </div>
-            <div>
-              <label class="field-label" for="setBitrate">Max Bitrate (kbps)</label>
-              <input id="setBitrate" class="input" type="number" min="2000" max="50000" step="500" required>
-            </div>
-            <div>
-              <label class="field-label" for="setMode">Default Launch Mode</label>
-              <select id="setMode" class="select">
-                <option value="PrivateMonitorOff">Private (Monitor Off)</option>
-                <option value="GhostBackground">Ghost (Second Screen)</option>
-                <option value="Desktop">Desktop Mirror</option>
-              </select>
-            </div>
-            <div style="grid-column:1 / -1;">
-              <label class="field-label" for="setRelayUrl">Cloud Relay URL (Hugging Face Spaces / WSS, Optional)</label>
-              <input id="setRelayUrl" class="input" type="text" placeholder="https://username-voyager-relay.hf.space" maxlength="256">
-              <div style="font-size:12px;color:var(--muted);margin-top:6px;">Leave blank for direct LAN/WAN UDP only. Set your Hugging Face Space URL to enable fallback over mobile data / CGNAT, then re-scan the QR code on Android.</div>
-            </div>
+      <header class="topbar">
+        <div class="topbar-left">
+          <button type="button" id="backBtn" class="btn-icon" style="display:none;border-radius:999px;min-width:40px;min-height:40px;" onclick="navigate('home')" aria-label="Back">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M15 6l-6 6 6 6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+          <div class="search-box">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="11" cy="11" r="7" stroke="currentColor" stroke-width="2"/><path d="M20 20l-3.5-3.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+            <input id="searchInput" class="search-input" type="search" aria-label="Search for games" placeholder="Search for games..." />
           </div>
-          <div class="btn-row" style="margin-top:20px;">
-            <button type="submit" class="btn btn-primary">Save Configuration</button>
-          </div>
-        </form>
-      </article>
-    </section>
+        </div>
 
-    <!-- TROUBLESHOOTING VIEW -->
-    <section id="view-troubleshoot" class="view-panel">
-      <h1 class="hero-title">Troubleshooting</h1>
-      <p class="hero-sub">Quick display recovery tools and live host event log.</p>
-      <article class="card">
-        <div class="card-head"><h2>Display &amp; Stream Recovery</h2></div>
-        <div class="btn-row">
-          <button id="restoreDisplaysBtn" type="button" class="btn btn-primary">Restore Physical Monitors</button>
-          <button id="rescueWindowsBtn" type="button" class="btn">Rescue Off-Screen Windows</button>
-          <button id="forceStopBtn" type="button" class="btn btn-danger">Force Stop Stream</button>
+        <div class="topbar-right">
+          <button type="button" class="btn-ghost" onclick="openAddGameModal()">+ Add game</button>
+          <button type="button" class="btn-pill" onclick="openQrModal()">
+            <span id="topDot" class="dot"></span>
+            <span id="topPillText">Loading...</span>
+          </button>
         </div>
-      </article>
-      <article class="card">
-        <div class="card-head">
-          <h2>Host Logs</h2>
-          <button id="reloadEventsBtn" type="button" class="btn">Refresh</button>
-        </div>
-        <div id="eventsEmpty" class="empty-box">No host events recorded yet.</div>
-        <div id="eventsWrap" class="table-wrap" style="display:none;">
-          <table>
-            <thead><tr><th>Time</th><th>Level</th><th>Message</th></tr></thead>
-            <tbody id="eventsBody"></tbody>
-          </table>
-        </div>
-      </article>
-    </section>
-  </main>
+      </header>
 
-  <!-- ADD GAME MODAL -->
-  <div id="addModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="addModalTitle">
-    <div class="modal-card">
-      <div class="modal-head">
-        <h2 id="addModalTitle">Add Application</h2>
-        <button id="addModalClose" type="button" class="btn" style="min-height:36px;">Close</button>
-      </div>
-      <form id="addGameForm" class="kv-list">
-        <div>
-          <label class="field-label" for="addTitle">Application / Game Title</label>
-          <input id="addTitle" class="input" type="text" required placeholder="Game title">
-        </div>
-        <div>
-          <label class="field-label" for="addExe">Windows Executable Path</label>
-          <input id="addExe" class="input mono" type="text" required placeholder="C:\Games\MyGame\game.exe">
-        </div>
-        <div>
-          <label class="field-label" for="addCover">Cover Image Path (optional)</label>
-          <input id="addCover" class="input mono" type="text" placeholder="C:\Games\MyGame\cover.jpg">
-        </div>
-        <div class="btn-row" style="justify-content:flex-end;margin-top:8px;">
-          <button id="addModalCancel" type="button" class="btn">Cancel</button>
-          <button type="submit" class="btn btn-primary">Save</button>
-        </div>
-      </form>
+      <main id="viewRoot" class="content"></main>
     </div>
   </div>
 
+  <nav class="mobile-nav" aria-label="Mobile navigation">
+    <button type="button" data-mnav="home" onclick="navigate('home')">Home</button>
+    <button type="button" data-mnav="library" onclick="navigate('library')">Library</button>
+    <button type="button" data-mnav="pairing" onclick="navigate('pairing')">Pair</button>
+    <button type="button" data-mnav="settings" onclick="navigate('settings')">Settings</button>
+    <button type="button" data-mnav="logs" onclick="navigate('logs')">Logs</button>
+  </nav>
+
+  <div id="modalBackdrop" class="modal-backdrop" role="dialog" aria-modal="true"></div>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
   <script>
-    (function () {
-      const state = { games: [], settingsLoaded: false };
-      const $ = function (id) { return document.getElementById(id); };
+    const state = {
+      page: 'home',
+      libraryTab: 'my',
+      sourceFilter: 'All',
+      sortBy: 'recent',
+      search: '',
+      status: null,
+      games: [],
+      events: [],
+      loadState: 'loading',
+      errorMsg: '',
+      selectedGameId: null,
+      hoveredGameId: null,
+      launchMode: 'PrivateMonitorOff',
+      recents: [],
+      storeResults: [],
+      storeLoading: false,
+      storeLastQuery: ''
+    };
 
-      function showToast(msg, isError) {
-        $("toastText").textContent = msg;
-        $("toast").className = "toast visible" + (isError ? " error" : "");
-      }
-      $("toastClose").addEventListener("click", function () { $("toast").className = "toast"; });
+    try {
+      state.recents = JSON.parse(localStorage.getItem('voyager-host-recents') || '[]');
+    } catch (_) {}
 
-      function applyTheme(t) {
-        document.documentElement.setAttribute("data-theme", t);
-        $("themeBtn").textContent = t === "dark" ? "Light Theme" : "Dark Theme";
-        try { localStorage.setItem("voyager-theme", t); } catch (_) {}
+    function saveRecents() {
+      try { localStorage.setItem('voyager-host-recents', JSON.stringify(state.recents)); } catch (_) {}
+    }
+
+    let toastTimer = null;
+    function showToast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.classList.add('show');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.remove('show'), 2600);
+    }
+
+    function esc(str) {
+      return String(str || '').replace(/[&<>"']/g, c => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+      }[c]));
+    }
+
+    function steamHeroUrl(g) {
+      if (g && g.app_id && /^[0-9]+$/.test(g.app_id)) {
+        return `https://cdn.akamai.steamstatic.com/steam/apps/${g.app_id}/library_hero.jpg`;
       }
+      if (g && g.has_cover) return `/api/cover/${g.id}`;
+      return '';
+    }
+
+    function steamHeaderUrl(g) {
+      if (g && g.app_id && /^[0-9]+$/.test(g.app_id)) {
+        return `https://cdn.akamai.steamstatic.com/steam/apps/${g.app_id}/header.jpg`;
+      }
+      return g && g.has_cover ? `/api/cover/${g.id}` : '';
+    }
+
+    function coverCandidates(g) {
+      const urls = [];
+      if (g.app_id && /^[0-9]+$/.test(g.app_id)) {
+        urls.push(`https://cdn.akamai.steamstatic.com/steam/apps/${g.app_id}/library_600x900_2x.jpg`);
+        urls.push(`https://cdn.akamai.steamstatic.com/steam/apps/${g.app_id}/header.jpg`);
+      }
+      if (g.has_cover) urls.push(`/api/cover/${g.id}`);
+      return urls;
+    }
+
+    function updateHeroBanner(game) {
+      const img = document.getElementById('heroImg');
+      if (!img) return;
+      if (!game) {
+        img.style.opacity = '0';
+        return;
+      }
+      const primary = steamHeroUrl(game);
+      const fallback = steamHeaderUrl(game);
+      if (!primary) {
+        img.style.opacity = '0';
+        return;
+      }
+      if (img.dataset.src === primary) return;
+      img.dataset.src = primary;
+      img.onerror = () => {
+        if (fallback && img.src !== fallback) {
+          img.onerror = () => { img.style.opacity = '0'; };
+          img.src = fallback;
+        } else {
+          img.style.opacity = '0';
+        }
+      };
+      img.onload = () => { img.style.opacity = '0.72'; };
+      img.src = primary;
+    }
+
+    function bindImgFallback(imgEl, urls) {
+      let idx = 0;
+      function tryNext() {
+        if (idx >= urls.length) {
+          imgEl.style.display = 'none';
+          return;
+        }
+        const nextUrl = urls[idx++];
+        imgEl.onload = () => { imgEl.style.display = 'block'; };
+        imgEl.onerror = tryNext;
+        imgEl.src = nextUrl;
+      }
+      tryNext();
+    }
+
+    function filteredGames() {
+      const q = state.search.trim().toLowerCase();
+      let list = state.games.filter(g => {
+        const srcMatch = state.sourceFilter === 'All' || g.source === state.sourceFilter;
+        const qMatch = !q || g.title.toLowerCase().includes(q) || g.source.toLowerCase().includes(q);
+        return srcMatch && qMatch;
+      });
+      if (state.sortBy === 'az') {
+        list.sort((a, b) => a.title.localeCompare(b.title));
+      } else {
+        list.sort((a, b) => {
+          const ia = state.recents.indexOf(a.id);
+          const ib = state.recents.indexOf(b.id);
+          if (ia !== -1 && ib !== -1) return ia - ib;
+          if (ia !== -1) return -1;
+          if (ib !== -1) return 1;
+          return a.title.localeCompare(b.title);
+        });
+      }
+      return list;
+    }
+
+    async function apiJson(path, opts) {
+      const r = await fetch(path, opts);
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+      return data;
+    }
+
+    async function refreshAll(silent) {
       try {
-        const saved = localStorage.getItem("voyager-theme");
-        if (saved === "dark" || saved === "light") applyTheme(saved);
-      } catch (_) {}
-      $("themeBtn").addEventListener("click", function () {
-        applyTheme(document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark");
-      });
-
-      function setView(name) {
-        document.querySelectorAll(".view-panel").forEach(function (p) {
-          p.classList.toggle("active", p.id === "view-" + name);
-        });
-        document.querySelectorAll(".nav-btn[data-view]").forEach(function (b) {
-          b.classList.toggle("active", b.getAttribute("data-view") === name);
-        });
-      }
-      document.querySelectorAll("[data-view]").forEach(function (b) {
-        b.addEventListener("click", function () { setView(b.getAttribute("data-view")); });
-      });
-      document.querySelectorAll("[data-view-jump]").forEach(function (b) {
-        b.addEventListener("click", function () { setView(b.getAttribute("data-view-jump")); });
-      });
-      document.querySelectorAll("[data-view-link]").forEach(function (a) {
-        a.addEventListener("click", function (ev) { ev.preventDefault(); setView(a.getAttribute("data-view-link")); });
-      });
-
-      async function api(path, opts) {
-        const res = await fetch(path, opts);
-        const txt = await res.text();
-        let data = {};
-        try { data = txt ? JSON.parse(txt) : {}; } catch (_) {}
-        if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
-        return data;
-      }
-
-      function badge(ok, yes, no) {
-        const s = document.createElement("span");
-        s.className = "pill " + (ok ? "pill-ok" : "pill-warn");
-        s.textContent = ok ? yes : no;
-        return s;
-      }
-
-      async function loadStatus() {
-        try {
-          const d = await api("/api/status");
-          $("statusBanner").className = "banner" + (d.stream_active ? " warn" : "");
-          $("statusBanner").textContent = d.stream_active
-            ? "Streaming live to " + (d.session.connected_client || "Android Client") + " (" + d.session.width + "x" + d.session.height + " @ " + d.session.target_fps + "fps, " + d.session.bitrate_kbps + " kbps)"
-            : "Voyager GC Host is running on UDP port " + d.udp_port + " (" + d.games_count + " games ready)";
-          $("stopStreamBtn").style.display = d.stream_active ? "inline-flex" : "none";
-          $("kvHostName").textContent = d.host_name;
-          $("kvLan").textContent = d.lan_ip + ":" + d.udp_port;
-          $("kvWan").textContent = d.wan_summary;
-          $("kvEncoder").textContent = d.encoder;
-          $("kvVigem").textContent = "";
-          $("kvVigem").appendChild(badge(d.drivers.vigem_bus_installed, "Ready", "Not Installed"));
-          $("kvSudo").textContent = "";
-          $("kvSudo").appendChild(badge(d.drivers.sudo_vda_installed, "Ready", "Optional / Missing"));
-          $("kvDisplays").textContent = d.displays.monitor_count + " monitor(s), " + d.displays.virtual_width + "x" + d.displays.virtual_height;
-          $("kvClient").textContent = d.session && d.session.connected_client
-            ? d.session.connected_client + " (" + (d.session.peer_addr || "Connected") + ")"
-            : "Idle (waiting for Android app)";
-          $("ticketUriInput").value = d.ticket_uri || "";
-
-          const needV = !d.drivers.vigem_bus_installed;
-          const needS = !d.drivers.sudo_vda_installed;
-          $("setupVigemRow").style.display = needV ? "flex" : "none";
-          $("setupSudoRow").style.display = needS ? "flex" : "none";
-          $("driverSetupNotice").classList.toggle("visible", needV || needS);
-
-          if (!state.settingsLoaded && d.stream_settings) {
-            $("setHostName").value = d.host_name;
-            $("setFps").value = String(d.stream_settings.default_fps);
-            $("setBitrate").value = String(d.stream_settings.max_bitrate_kbps);
-            $("setMode").value = d.stream_settings.default_mode;
-            $("setRelayUrl").value = d.relay_url || "";
-            $("launchModeSel").value = d.stream_settings.default_mode;
-            state.settingsLoaded = true;
-          }
-        } catch (err) {
-          $("statusBanner").className = "banner error";
-          $("statusBanner").textContent = "Host API unreachable: " + err.message;
+        const [status, gamesResp, evResp] = await Promise.all([
+          apiJson('/api/status'),
+          apiJson('/api/games'),
+          apiJson('/api/events')
+        ]);
+        state.status = status;
+        state.games = gamesResp.games || [];
+        state.events = evResp.events || [];
+        state.loadState = 'ready';
+        state.errorMsg = '';
+        if (status.stream_settings && !silent) {
+          state.launchMode = status.stream_settings.default_mode || 'PrivateMonitorOff';
         }
+        if (!state.hoveredGameId && state.games.length) {
+          state.hoveredGameId = state.recents.find(id => state.games.some(g => g.id === id)) || state.games[0].id;
+        }
+        renderShellStatus();
+        renderRecents();
+        if (!silent) renderView();
+      } catch (err) {
+        state.loadState = 'error';
+        state.errorMsg = err.message || 'Host API unreachable';
+        renderShellStatus();
+        if (!silent) renderView();
+      }
+    }
+
+    function renderShellStatus() {
+      const s = state.status;
+      const online = !!s && state.loadState !== 'error';
+      document.getElementById('sbDot').className = 'dot' + (online ? '' : ' offline');
+      document.getElementById('topDot').className = 'dot' + (online ? '' : ' offline');
+      document.getElementById('sbHost').textContent = online ? s.host_name : 'Offline';
+      if (online) {
+        const fps = s.stream_settings ? s.stream_settings.default_fps : 60;
+        const label = s.stream_active ? `Streaming · ${fps}fps` : `${s.lan_ip}:${s.udp_port}`;
+        document.getElementById('topPillText').textContent = label;
+      } else {
+        document.getElementById('topPillText').textContent = 'Host offline';
+      }
+      document.getElementById('backBtn').style.display = state.page === 'detail' ? 'inline-flex' : 'none';
+      document.querySelectorAll('[data-nav]').forEach(btn => {
+        const key = btn.dataset.nav;
+        const active = state.page === key || (state.page === 'detail' && key === 'library');
+        btn.setAttribute('aria-current', active ? 'page' : 'false');
+      });
+      document.querySelectorAll('[data-mnav]').forEach(btn => {
+        const key = btn.dataset.mnav;
+        const active = state.page === key || (state.page === 'detail' && key === 'library');
+        btn.setAttribute('aria-current', active ? 'page' : 'false');
+      });
+    }
+
+    function renderRecents() {
+      const container = document.getElementById('recentList');
+      const items = state.recents.map(id => state.games.find(g => g.id === id)).filter(Boolean).slice(0, 4);
+      const list = items.length ? items : state.games.slice(0, 3);
+      if (!list.length) {
+        container.innerHTML = '<div style="padding:0 8px;font-size:12px;color:#A3A8B5;">No games scanned yet.</div>';
+        return;
+      }
+      container.innerHTML = '';
+      list.forEach(g => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'recent-row';
+        btn.onmouseenter = () => { state.hoveredGameId = g.id; updateHeroBanner(g); };
+        btn.onclick = () => openDetail(g.id);
+        const thumb = document.createElement('div');
+        thumb.className = 'recent-thumb';
+        const urls = coverCandidates(g);
+        if (urls.length) {
+          const im = document.createElement('img');
+          im.alt = '';
+          im.width = 40;
+          im.height = 40;
+          im.style.display = 'none';
+          thumb.appendChild(im);
+          im.onload = () => { im.style.display = 'block'; };
+          bindImgFallback(im, urls);
+        }
+        const meta = document.createElement('div');
+        meta.className = 'recent-meta';
+        meta.innerHTML = `<div class="recent-title">${esc(g.title)}</div><div class="recent-sub">${esc(g.source)}</div>`;
+        btn.append(thumb, meta);
+        container.appendChild(btn);
+      });
+    }
+
+    function createCoverTile(g) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'cover-tile';
+      btn.setAttribute('aria-label', g.title);
+      btn.onmouseenter = () => { state.hoveredGameId = g.id; updateHeroBanner(g); };
+      btn.onfocus = () => { state.hoveredGameId = g.id; updateHeroBanner(g); };
+      btn.onclick = () => openDetail(g.id);
+
+      const fallback = document.createElement('div');
+      fallback.className = 'cover-fallback';
+      btn.appendChild(fallback);
+
+      const urls = coverCandidates(g);
+      if (urls.length) {
+        const img = document.createElement('img');
+        img.alt = g.title + ' cover';
+        img.width = 300;
+        img.height = 300;
+        img.style.display = 'none';
+        btn.appendChild(img);
+        let idx = 0;
+        const tryNext = () => {
+          if (idx >= urls.length) { img.style.display = 'none'; return; }
+          const nextUrl = urls[idx++];
+          img.onload = () => { img.style.display = 'block'; fallback.style.display = 'none'; };
+          img.onerror = tryNext;
+          img.src = nextUrl;
+        };
+        tryNext();
       }
 
-      function renderGames() {
-        const q = ($("gameSearch").value || "").trim().toLowerCase();
-        const list = state.games.filter(function (g) {
-          return !q || g.title.toLowerCase().includes(q) || String(g.source).toLowerCase().includes(q);
-        });
-        $("gamesGrid").textContent = "";
-        $("gamesEmpty").style.display = list.length ? "none" : "block";
-        list.forEach(function (g) {
-          const card = document.createElement("article");
-          card.className = "game-card";
+      const scrim = document.createElement('div');
+      scrim.className = 'cover-scrim';
+      btn.appendChild(scrim);
 
-          const cov = document.createElement("div");
-          cov.className = "game-cover";
-          if (g.has_cover) {
-            const img = document.createElement("img");
-            img.src = "/api/cover/" + encodeURIComponent(g.id);
-            img.alt = g.title;
-            img.loading = "lazy";
-            img.onerror = function () {
-              cov.textContent = "";
-              const m = document.createElement("span");
-              m.className = "game-mono";
-              m.textContent = g.title.slice(0, 2).toUpperCase();
-              cov.appendChild(m);
-            };
-            cov.appendChild(img);
-          } else {
-            const m = document.createElement("span");
-            m.className = "game-mono";
-            m.textContent = g.title.slice(0, 2).toUpperCase();
-            cov.appendChild(m);
-          }
+      const nameBar = document.createElement('div');
+      nameBar.className = 'cover-name-bar';
+      nameBar.textContent = g.title;
+      btn.appendChild(nameBar);
 
-          const body = document.createElement("div");
-          body.className = "game-body";
-          const src = document.createElement("div");
-          src.className = "game-src";
-          src.textContent = g.source;
-          const title = document.createElement("h3");
-          title.className = "game-name";
-          title.textContent = g.title;
+      const badges = document.createElement('div');
+      badges.className = 'cover-badges';
+      badges.innerHTML = `
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="10" fill="#FFFFFF"/><path d="M8 12.5l2.5 2.5L16.5 9" stroke="#151619" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <span class="badge-pad">${esc(g.source)}</span>
+      `;
+      btn.appendChild(badges);
+      return btn;
+    }
 
-          const acts = document.createElement("div");
-          acts.className = "game-actions";
-          const launch = document.createElement("button");
-          launch.type = "button";
-          launch.className = "btn btn-primary";
-          launch.textContent = "Launch";
-          launch.addEventListener("click", async function () {
-            try {
-              const r = await api("/api/games/" + encodeURIComponent(g.id) + "/launch", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ mode: $("launchModeSel").value })
-              });
-              showToast(r.message || ("Launched " + g.title), false);
-            } catch (e) { showToast(e.message, true); }
-          });
-          acts.appendChild(launch);
+    function renderHome(root) {
+      const list = filteredGames();
+      const hero = state.games.find(g => g.id === state.hoveredGameId) || list[0] || null;
+      updateHeroBanner(hero);
 
-          if (g.source === "Manual") {
-            const del = document.createElement("button");
-            del.type = "button";
-            del.className = "btn";
-            del.textContent = "Remove";
-            del.addEventListener("click", async function () {
-              try {
-                await api("/api/games/" + encodeURIComponent(g.id), { method: "DELETE" });
-                showToast("Removed " + g.title, false);
-                loadGames();
-              } catch (e) { showToast(e.message, true); }
-            });
-            acts.appendChild(del);
-          }
+      const s = state.status;
+      const wrap = document.createElement('div');
+      wrap.className = 'home-spacer';
 
-          body.append(src, title, acts);
-          card.append(cov, body);
-          $("gamesGrid").appendChild(card);
-        });
+      const head = document.createElement('div');
+      head.className = 'section-head';
+      head.innerHTML = `
+        <h1 class="section-title">Jump back in</h1>
+        <div style="display:flex;gap:8px;">
+          <button type="button" class="btn-ghost" onclick="rescanGames()">Rescan Steam</button>
+          <button type="button" class="btn-ghost" onclick="navigate('library')">See all (${state.games.length})</button>
+        </div>
+      `;
+      wrap.appendChild(head);
+
+      if (!list.length) {
+        const empty = document.createElement('div');
+        empty.className = 'card';
+        empty.innerHTML = `
+          <h2 style="margin:0 0 6px;font-size:16px;">No games found</h2>
+          <p style="margin:0 0 14px;color:#A3A8B5;">Rescan your Steam library or add any Windows executable. Banners and icons are loaded automatically.</p>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="btn-play" onclick="openAddGameModal()">+ Add game</button>
+            <button type="button" class="btn-ghost" onclick="rescanGames()">Rescan Steam</button>
+          </div>
+        `;
+        wrap.appendChild(empty);
+      } else {
+        const grid = document.createElement('div');
+        grid.className = 'cover-grid';
+        list.slice(0, 6).forEach(g => grid.appendChild(createCoverTile(g)));
+        wrap.appendChild(grid);
       }
 
-      async function loadGames() {
+      const quickTitle = document.createElement('h2');
+      quickTitle.className = 'section-title';
+      quickTitle.style.margin = '28px 0 14px';
+      quickTitle.textContent = 'Host controls';
+      wrap.appendChild(quickTitle);
+
+      const panels = document.createElement('div');
+      panels.className = 'panel-grid';
+      panels.innerHTML = `
+        <div class="card">
+          <div style="font-weight:700;margin-bottom:4px;">Live Stream Status</div>
+          <div style="font-size:12px;color:#A3A8B5;margin-bottom:14px;">
+            ${s && s.stream_active ? `Streaming ${esc(s.session.active_game_title || 'Desktop')} to ${esc(s.session.connected_client || 'Client')} (${s.session.bitrate_kbps} kbps, ${Math.round(s.session.rtt_ms)} ms)` : `Ready on ${esc(s?.lan_ip || '127.0.0.1')}:${s?.udp_port || 48900} · ${esc(s?.encoder || 'Detecting encoder')}`}
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            ${s && s.stream_active ? `<button type="button" class="btn-danger" onclick="stopActiveStream()">Stop Stream</button>` : `<button type="button" class="btn-ghost" onclick="navigate('pairing')">Open Pairing QR</button>`}
+            <button type="button" class="btn-ghost" onclick="restoreDisplays()">Restore Monitors</button>
+          </div>
+        </div>
+        <div class="card">
+          <div style="font-weight:700;margin-bottom:4px;">Drivers &amp; Network</div>
+          <div style="font-size:12px;color:#A3A8B5;margin-bottom:12px;">${esc(s?.wan_summary || 'Checking network...')}</div>
+          <div class="cap-pills">
+            <span class="cap-pill">ViGEmBus: ${s?.drivers?.vigem_bus_installed ? 'Installed' : 'Missing'}</span>
+            <span class="cap-pill">SudoVDA: ${s?.drivers?.sudo_vda_installed ? 'Installed' : 'Optional'}</span>
+            <span class="cap-pill">Monitors: ${s?.displays?.monitor_count || 1}</span>
+          </div>
+        </div>
+      `;
+      wrap.appendChild(panels);
+      root.appendChild(wrap);
+    }
+
+    function renderLibrary(root) {
+      const list = filteredGames();
+      updateHeroBanner(state.games.find(g => g.id === state.hoveredGameId) || list[0] || state.storeResults[0] || null);
+
+      const top = document.createElement('div');
+      top.innerHTML = `
+        <div class="tab-row" role="tablist">
+          <button type="button" class="tab-btn" role="tab" aria-selected="${state.libraryTab === 'my'}" onclick="setLibraryTab('my')">My games</button>
+          <button type="button" class="tab-btn" role="tab" aria-selected="${state.libraryTab === 'full'}" onclick="setLibraryTab('full')">Steam Store &amp; Download</button>
+        </div>
+      `;
+      root.appendChild(top);
+
+      if (state.libraryTab === 'full') {
+        renderStoreCatalog(root);
+        return;
+      }
+
+      const controls = document.createElement('div');
+      controls.innerHTML = `
+        <div class="filter-bar">
+          <div class="filter-pills" role="group" aria-label="Filter by source">
+            ${['All', 'Steam', 'Epic', 'Ea', 'Manual'].map(src => `<button type="button" class="chip-filter" aria-pressed="${state.sourceFilter === src}" onclick="setSourceFilter('${src}')">${src === 'Ea' ? 'EA' : src}</button>`).join('')}
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <select class="select-box" aria-label="Sort games" onchange="setSort(this.value)">
+              <option value="recent" ${state.sortBy === 'recent' ? 'selected' : ''}>Recently played</option>
+              <option value="az" ${state.sortBy === 'az' ? 'selected' : ''}>Title A to Z</option>
+            </select>
+            <button type="button" class="btn-ghost" onclick="rescanGames()">Rescan</button>
+          </div>
+        </div>
+        <h1 style="margin:0 0 14px;font-size:13px;font-weight:500;color:#C7CBD6;">Showing ${list.length} games</h1>
+      `;
+      root.appendChild(controls);
+
+      if (!list.length) {
+        const empty = document.createElement('div');
+        empty.className = 'card';
+        const q = state.search.trim();
+        empty.innerHTML = `
+          <div style="margin-bottom:12px;">No installed games match${q ? ' "' + esc(q) + '"' : ' the current filter'}.</div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="btn-play" onclick="openStoreForQuery()">Search Steam Store${q ? ' for "' + esc(q) + '"' : ''}</button>
+            ${q ? `<a class="btn-ghost" style="text-decoration:none;" href="https://hizsearch.pages.dev/?q=${encodeURIComponent(q)}" target="_blank" rel="noopener noreferrer">Search on HizSearch</a>` : ''}
+          </div>
+        `;
+        root.appendChild(empty);
+        return;
+      }
+
+      const grid = document.createElement('div');
+      grid.className = 'cover-grid';
+      list.forEach(g => grid.appendChild(createCoverTile(g)));
+      root.appendChild(grid);
+    }
+
+    function renderStoreCatalog(root) {
+      const q = state.search.trim();
+      const head = document.createElement('div');
+      head.innerHTML = `
+        <div class="filter-bar">
+          <div style="font-size:13px;color:#C7CBD6;">
+            ${state.storeLoading ? 'Searching Steam Store...' : (q.length >= 2 ? `Steam Store results for "${esc(q)}" (${state.storeResults.length})` : 'Type a game name in the search bar above (2+ characters) to browse Steam Store.')}
+          </div>
+          ${q.length >= 2 ? `<a class="btn-ghost" style="text-decoration:none;" href="https://hizsearch.pages.dev/?q=${encodeURIComponent(q)}" target="_blank" rel="noopener noreferrer">Search "${esc(q)}" on HizSearch</a>` : ''}
+        </div>
+      `;
+      root.appendChild(head);
+
+      if (q.length >= 2 && !state.storeLoading && !state.storeResults.length) {
+        const empty = document.createElement('div');
+        empty.className = 'card';
+        empty.innerHTML = `
+          <div style="margin-bottom:12px;">No Steam Store results for "${esc(q)}".</div>
+          <a class="btn-play" style="text-decoration:none;" href="https://hizsearch.pages.dev/?q=${encodeURIComponent(q)}" target="_blank" rel="noopener noreferrer">Search on HizSearch</a>
+        `;
+        root.appendChild(empty);
+        return;
+      }
+
+      const grid = document.createElement('div');
+      grid.className = 'cover-grid';
+      state.storeResults.forEach(item => {
+        const fakeGame = { id: 'store-' + item.app_id, title: item.title, source: 'Steam', app_id: item.app_id, has_cover: false };
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'cover-tile';
+        btn.onmouseenter = () => updateHeroBanner(fakeGame);
+        btn.onclick = () => openDownloadModal(item);
+
+        const fallback = document.createElement('div');
+        fallback.className = 'cover-fallback';
+        btn.appendChild(fallback);
+
+        const img = document.createElement('img');
+        img.alt = item.title;
+        img.width = 300;
+        img.height = 300;
+        img.style.display = 'none';
+        const storeUrls = [item.cover, item.header, item.tiny_image].filter(Boolean);
+        let sIdx = 0;
+        const tryStoreImg = () => {
+          if (sIdx >= storeUrls.length) { img.style.display = 'none'; return; }
+          img.onload = () => { img.style.display = 'block'; fallback.style.display = 'none'; };
+          img.onerror = tryStoreImg;
+          img.src = storeUrls[sIdx++];
+        };
+        tryStoreImg();
+        btn.appendChild(img);
+
+        const scrim = document.createElement('div');
+        scrim.className = 'cover-scrim';
+        const nameBar = document.createElement('div');
+        nameBar.className = 'cover-name-bar';
+        nameBar.textContent = item.title;
+        const badges = document.createElement('div');
+        badges.className = 'cover-badges';
+        badges.innerHTML = `<span class="badge-pad">Download</span><span class="badge-pad">Steam</span>`;
+        btn.append(scrim, nameBar, badges);
+        grid.appendChild(btn);
+      });
+      root.appendChild(grid);
+    }
+
+    let storeTimer = null;
+    function scheduleStoreSearch() {
+      const q = state.search.trim();
+      if (q.length < 2) {
+        state.storeResults = [];
+        state.storeLastQuery = '';
+        return;
+      }
+      if (q === state.storeLastQuery) return;
+      clearTimeout(storeTimer);
+      storeTimer = setTimeout(async () => {
+        state.storeLoading = true;
+        state.storeLastQuery = q;
+        if (state.page === 'library' && state.libraryTab === 'full') renderView();
         try {
-          const d = await api("/api/games");
-          state.games = d.games || [];
-          renderGames();
-        } catch (e) { showToast("Failed to load games: " + e.message, true); }
-      }
-
-      async function loadEvents() {
-        try {
-          const d = await api("/api/events");
-          const list = d.events || [];
-          $("eventsBody").textContent = "";
-          $("eventsEmpty").style.display = list.length ? "none" : "block";
-          $("eventsWrap").style.display = list.length ? "block" : "none";
-          list.slice().reverse().forEach(function (ev) {
-            const tr = document.createElement("tr");
-            const t1 = document.createElement("td");
-            t1.className = "mono";
-            t1.textContent = new Date(ev.timestamp_sec * 1000).toLocaleTimeString();
-            const t2 = document.createElement("td");
-            t2.textContent = ev.level;
-            const t3 = document.createElement("td");
-            t3.textContent = ev.message;
-            tr.append(t1, t2, t3);
-            $("eventsBody").appendChild(tr);
-          });
-        } catch (_) {}
-      }
-
-      $("copyUriBtn").addEventListener("click", async function () {
-        const v = $("ticketUriInput").value;
-        if (!v || v === "Loading...") return;
-        try {
-          await navigator.clipboard.writeText(v);
-          $("copyUriBtn").textContent = "Copied!";
-          setTimeout(function () { $("copyUriBtn").textContent = "Copy URI"; }, 1600);
+          const resp = await apiJson('/api/store/search?q=' + encodeURIComponent(q));
+          state.storeResults = resp.items || [];
         } catch (_) {
-          $("ticketUriInput").select();
-          showToast("Ticket selected. Press Ctrl+C to copy.", false);
+          state.storeResults = [];
+        } finally {
+          state.storeLoading = false;
+          if (state.page === 'library' && state.libraryTab === 'full') renderView();
         }
-      });
+      }, 280);
+    }
 
-      $("gameSearch").addEventListener("input", renderGames);
-      $("rescanBtn").addEventListener("click", async function () {
+    function openStoreForQuery() {
+      state.libraryTab = 'full';
+      state.page = 'library';
+      scheduleStoreSearch();
+      renderView();
+    }
+
+    function openDownloadModal(item) {
+      const hizUrl = 'https://hizsearch.pages.dev/?q=' + encodeURIComponent(item.title);
+      openModal(`
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;">
+          <h2 style="margin:0;font-size:17px;">${esc(item.title)}</h2>
+          <button type="button" class="btn-icon" style="min-width:38px;min-height:38px;" onclick="closeModal()" aria-label="Close">✕</button>
+        </div>
+        <div style="border-radius:8px;overflow:hidden;border:1px solid #353945;margin-bottom:14px;aspect-ratio:16/9;background:#151619;">
+          <img src="${esc(item.header)}" alt="${esc(item.title)}" style="width:100%;height:100%;object-fit:cover;display:block;" />
+        </div>
+        <p style="margin:0 0 16px;font-size:12px;color:#A3A8B5;">Choose how you want to download or search this game on your PC:</p>
+        <div style="display:flex;flex-direction:column;gap:10px;">
+          <button type="button" class="btn-play" style="width:100%;" onclick="installSteamApp('${esc(item.app_id)}')">Download / Install via Steam</button>
+          <a class="btn-ghost" style="width:100%;justify-content:center;text-decoration:none;min-height:44px;" href="${esc(hizUrl)}" target="_blank" rel="noopener noreferrer">Search on HizSearch</a>
+        </div>
+      `);
+    }
+
+    async function installSteamApp(appId) {
+      try {
+        const res = await apiJson('/api/store/install', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ app_id: appId })
+        });
+        closeModal();
+        showToast(res.message || 'Opening Steam installer...');
+      } catch (err) {
+        showToast('Install error: ' + err.message);
+      }
+    }
+
+    function renderDetail(root) {
+      const g = state.games.find(x => x.id === state.selectedGameId);
+      if (!g) {
+        navigate('library');
+        return;
+      }
+      updateHeroBanner(g);
+      const s = state.status;
+      const modes = [
+        ['PrivateMonitorOff', 'Private (Monitor Off)', 'Turns off your physical PC monitor while playing'],
+        ['GhostBackground', 'Ghost Background', 'Isolated game session audio profile'],
+        ['Desktop', 'Desktop Mirror', 'Streams your active Windows desktop as-is']
+      ];
+
+      const el = document.createElement('div');
+      el.style.paddingTop = '28px';
+      el.innerHTML = `
+        <div style="max-width:740px;margin-bottom:26px;">
+          <h1 style="margin:0 0 6px;font-size:clamp(24px,4vw,36px);font-weight:800;letter-spacing:-0.02em;">${esc(g.title)}</h1>
+          <div style="font-size:13px;color:#D7DBE5;margin-bottom:20px;">${esc(g.source)}${g.app_id ? ' · Steam App ' + esc(g.app_id) : ''} · ${esc(g.launch_target)}</div>
+          <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;">
+            <button type="button" class="btn-play" onclick="launchGame('${g.id}')">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 5.5v13l11-6.5-11-6.5Z"/></svg>
+              <span>Play</span>
+            </button>
+            <button type="button" class="btn-icon" onclick="navigate('settings')" aria-label="Stream settings" title="Stream settings">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="3" stroke="currentColor" stroke-width="1.8"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3h.1a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8v.1a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z" stroke="currentColor" stroke-width="1.5"/></svg>
+            </button>
+            ${g.source === 'Manual' ? `<button type="button" class="btn-danger" onclick="deleteGame('${g.id}')">Remove</button>` : ''}
+          </div>
+        </div>
+
+        <h2 class="section-title" style="margin-bottom:12px;">Game details</h2>
+        <div class="detail-grid">
+          <div class="card">
+            <div style="font-weight:700;margin-bottom:12px;">Launch Mode</div>
+            ${modes.map(([k, title, desc]) => `
+              <button type="button" class="mode-option" aria-pressed="${state.launchMode === k}" onclick="setLaunchMode('${k}')">
+                <div style="font-size:13px;font-weight:700;">${title}</div>
+                <div style="font-size:12px;color:#A3A8B5;">${desc}</div>
+              </button>
+            `).join('')}
+          </div>
+          <div class="card" style="display:flex;flex-direction:column;gap:16px;">
+            <div>
+              <div style="font-weight:700;margin-bottom:10px;">Playable on</div>
+              <div class="cap-pills">
+                <span class="cap-pill">Android Client</span>
+                <span class="cap-pill">PC Player</span>
+                <span class="cap-pill">LAN / Tailscale VPN</span>
+              </div>
+            </div>
+            <div style="border-top:1px solid var(--border);padding-top:14px;">
+              <div style="font-weight:700;margin-bottom:10px;">Host Capabilities</div>
+              <div class="cap-pills">
+                <span class="cap-pill">${esc(s?.encoder || 'H.264')}</span>
+                <span class="cap-pill">${s?.stream_settings?.default_fps || 60} fps target</span>
+                <span class="cap-pill">Up to ${Math.round((s?.stream_settings?.max_bitrate_kbps || 18000)/1000)} Mbps</span>
+                <span class="cap-pill">${s?.drivers?.vigem_bus_installed ? 'ViGEm Xbox 360' : 'Install ViGEmBus'}</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+      root.appendChild(el);
+    }
+
+    function renderPairing(root) {
+      updateHeroBanner(null);
+      const s = state.status;
+      const el = document.createElement('div');
+      el.style.maxWidth = '720px';
+      el.innerHTML = `
+        <h1 class="section-title" style="margin-bottom:14px;">Pair Android or PC Client</h1>
+        <div class="card" style="display:flex;flex-wrap:wrap;gap:20px;align-items:center;">
+          <div class="qr-box"><img src="/api/qr.svg" alt="Host pairing QR code" width="176" height="176" /></div>
+          <div style="flex:1;min-width:220px;">
+            <div style="font-weight:700;font-size:16px;margin-bottom:6px;">${esc(s?.host_name || 'PC Host')}</div>
+            <div style="font-size:12px;color:#A3A8B5;margin-bottom:12px;">Scan this QR code inside the Android app, or copy the encrypted ticket URI below.</div>
+            <div style="font-size:12px;color:#D7DBE5;margin-bottom:12px;">${esc(s?.wan_summary || '')}</div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button type="button" class="btn-play" onclick="copyTicket()">Copy Ticket URI</button>
+              <button type="button" class="btn-ghost" onclick="rescueWindows()">Rescue Offscreen Windows</button>
+            </div>
+          </div>
+        </div>
+      `;
+      root.appendChild(el);
+    }
+
+    function renderSettings(root) {
+      updateHeroBanner(null);
+      const s = state.status;
+      const ss = s?.stream_settings || {
+        default_fps: 60,
+        max_bitrate_kbps: 20000,
+        default_mode: 'PrivateMonitorOff',
+        audio_channels: 2,
+        preferred_codec: 'auto',
+        force_full_range: false,
+        enable_hdr: false
+      };
+      const curMbps = Math.max(1, Math.min(100, Math.round((ss.max_bitrate_kbps || 20000) / 1000)));
+      const el = document.createElement('div');
+      el.style.maxWidth = '820px';
+      el.innerHTML = `
+        <h1 class="section-title" style="margin-bottom:14px;">Host Settings</h1>
+        <form id="settingsForm" style="display:flex;flex-direction:column;gap:16px;">
+          <div class="card" style="display:flex;flex-direction:column;gap:14px;">
+            <div>
+              <div style="font-size:15px;font-weight:700;color:#fff;">Pengaturan Dasar Video</div>
+              <div style="font-size:12px;color:#A3A8B5;">Target FPS (termasuk Custom hingga 240 fps), batas bitrate, dan mode layar</div>
+            </div>
+            <div class="form-grid">
+              <div class="field">
+                <label for="fpsIn">Default / Custom FPS (15-240)</label>
+                <input id="fpsIn" type="number" min="15" max="240" step="1" value="${ss.default_fps || 60}" />
+              </div>
+              <div class="field">
+                <label for="modeIn">Default Launch Mode</label>
+                <select id="modeIn">
+                  <option value="PrivateMonitorOff" ${ss.default_mode === 'PrivateMonitorOff' ? 'selected' : ''}>Private (Monitor Off)</option>
+                  <option value="GhostBackground" ${ss.default_mode === 'GhostBackground' ? 'selected' : ''}>Ghost Background</option>
+                  <option value="Desktop" ${ss.default_mode === 'Desktop' ? 'selected' : ''}>Desktop Mirror</option>
+                </select>
+              </div>
+            </div>
+            <div class="field">
+              <div style="display:flex;justify-content:space-between;align-items:center;">
+                <label for="bitrateRange">Batas Kecepatan Bit Maksimal (ABR / Manual)</label>
+                <span id="bitrateLabel" style="font-size:13px;font-weight:700;color:#34D399;">${curMbps} Mbps (${curMbps * 1000} kbps)</span>
+              </div>
+              <input id="bitrateRange" type="range" min="1" max="100" step="1" value="${curMbps}" style="accent-color:#0E7C5A;width:100%;" />
+            </div>
+          </div>
+
+          <div class="card" style="display:flex;flex-direction:column;gap:14px;">
+            <div>
+              <div style="font-size:15px;font-weight:700;color:#fff;">Audio, Codec & Pengaturan Lanjutan</div>
+              <div style="font-size:12px;color:#A3A8B5;">Suara surround, pilihan codec encoder, full range 0-255, dan HDR</div>
+            </div>
+            <div class="form-grid">
+              <div class="field">
+                <label for="audioChIn">Konfigurasi Suara Surround</label>
+                <select id="audioChIn">
+                  <option value="2" ${(ss.audio_channels || 2) === 2 ? 'selected' : ''}>Stereo (2.0)</option>
+                  <option value="6" ${ss.audio_channels === 6 ? 'selected' : ''}>5.1 Surround</option>
+                  <option value="8" ${ss.audio_channels === 8 ? 'selected' : ''}>7.1 Surround</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="codecIn">Ganti Setelan Codec Utama</label>
+                <select id="codecIn">
+                  <option value="auto" ${(ss.preferred_codec || 'auto') === 'auto' ? 'selected' : ''}>Otomatis</option>
+                  <option value="h264" ${ss.preferred_codec === 'h264' ? 'selected' : ''}>H.264 (AVC)</option>
+                  <option value="hevc" ${ss.preferred_codec === 'hevc' ? 'selected' : ''}>HEVC (H.265)</option>
+                  <option value="jpeg" ${ss.preferred_codec === 'jpeg' ? 'selected' : ''}>JPEG Fallback</option>
+                </select>
+              </div>
+            </div>
+            <label style="display:flex;align-items:center;gap:10px;cursor:pointer;font-size:13px;color:#fff;">
+              <input id="fullRangeIn" type="checkbox" ${ss.force_full_range ? 'checked' : ''} style="width:18px;height:18px;accent-color:#0E7C5A;" />
+              <span>Paksa Full Range Video (0-255, Experimental)</span>
+            </label>
+            <label style="display:flex;align-items:center;gap:10px;cursor:pointer;font-size:13px;color:#fff;">
+              <input id="hdrIn" type="checkbox" ${ss.enable_hdr ? 'checked' : ''} style="width:18px;height:18px;accent-color:#0E7C5A;" />
+              <span>Aktifkan HDR (Experimental, fallback otomatis ke SDR bila tidak didukung)</span>
+            </label>
+          </div>
+
+          <div class="card" style="display:flex;flex-direction:column;gap:14px;">
+            <div>
+              <div style="font-size:15px;font-weight:700;color:#fff;">Identitas PC & Jaringan</div>
+              <div style="font-size:12px;color:#A3A8B5;">Nama host PC yang tampil di HP dan URL Cloud Relay opsional</div>
+            </div>
+            <div class="form-grid">
+              <div class="field">
+                <label for="hostNameIn">Host Name</label>
+                <input id="hostNameIn" type="text" required maxlength="64" value="${esc(s?.host_name || '')}" />
+              </div>
+              <div class="field">
+                <label for="relayIn">Optional Cloud Relay URL</label>
+                <input id="relayIn" type="text" placeholder="wss://your-relay.example.com" value="${esc(s?.relay_url || '')}" />
+              </div>
+            </div>
+            <div style="display:flex;gap:10px;flex-wrap:wrap;">
+              <button type="submit" class="btn-play">Save Settings</button>
+              <button type="button" class="btn-ghost" onclick="restoreDisplays()">Restore Monitors</button>
+            </div>
+          </div>
+        </form>
+      `;
+      root.appendChild(el);
+      const rangeEl = document.getElementById('bitrateRange');
+      const labelEl = document.getElementById('bitrateLabel');
+      rangeEl.oninput = () => {
+        const m = Number(rangeEl.value);
+        labelEl.textContent = `${m} Mbps (${m * 1000} kbps)`;
+      };
+      document.getElementById('settingsForm').onsubmit = async (e) => {
+        e.preventDefault();
         try {
-          const d = await api("/api/games/rescan", { method: "POST" });
-          state.games = d.games || [];
-          renderGames();
-          showToast("Rescanned: " + state.games.length + " game(s) found.", false);
-        } catch (e) { showToast(e.message, true); }
-      });
-
-      function closeAddModal() { $("addModal").classList.remove("open"); }
-      $("addGameOpenBtn").addEventListener("click", function () { $("addModal").classList.add("open"); $("addTitle").focus(); });
-      $("addModalClose").addEventListener("click", closeAddModal);
-      $("addModalCancel").addEventListener("click", closeAddModal);
-      document.addEventListener("keydown", function (ev) { if (ev.key === "Escape") closeAddModal(); });
-
-      $("addGameForm").addEventListener("submit", async function (ev) {
-        ev.preventDefault();
-        try {
-          const d = await api("/api/games", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              title: $("addTitle").value.trim(),
-              exe: $("addExe").value.trim(),
-              cover: $("addCover").value.trim() || null
-            })
+          const payload = {
+            host_name: document.getElementById('hostNameIn').value.trim(),
+            default_fps: Number(document.getElementById('fpsIn').value),
+            max_bitrate_kbps: Number(document.getElementById('bitrateRange').value) * 1000,
+            default_mode: document.getElementById('modeIn').value,
+            relay_url: document.getElementById('relayIn').value.trim() || null,
+            audio_channels: Number(document.getElementById('audioChIn').value),
+            preferred_codec: document.getElementById('codecIn').value,
+            force_full_range: document.getElementById('fullRangeIn').checked,
+            enable_hdr: document.getElementById('hdrIn').checked
+          };
+          const res = await apiJson('/api/settings', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
           });
-          state.games = d.games || [];
-          renderGames();
-          $("addGameForm").reset();
-          closeAddModal();
-          showToast("Application added.", false);
-        } catch (e) { showToast(e.message, true); }
-      });
+          showToast(res.message || 'Settings saved');
+          refreshAll(false);
+        } catch (err) {
+          showToast('Error: ' + err.message);
+        }
+      };
+    }
 
-      $("settingsForm").addEventListener("submit", async function (ev) {
-        ev.preventDefault();
-        try {
-          const r = await api("/api/settings", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              host_name: $("setHostName").value.trim(),
-              default_fps: Number($("setFps").value),
-              max_bitrate_kbps: Number($("setBitrate").value),
-              default_mode: $("setMode").value,
-              relay_url: $("setRelayUrl").value.trim() || null
-            })
-          });
-          $("qrImg").src = "/api/qr.svg?t=" + Date.now();
-          showToast(r.message || "Configuration saved.", false);
-          loadStatus();
-        } catch (e) { showToast(e.message, true); }
-      });
+    function renderLogs(root) {
+      updateHeroBanner(null);
+      const el = document.createElement('div');
+      el.innerHTML = `
+        <div class="section-head">
+          <h1 class="section-title">Host Activity</h1>
+          <button type="button" class="btn-ghost" onclick="refreshAll(false)">Refresh</button>
+        </div>
+        <div class="card log-list">
+          ${state.events.length ? state.events.slice().reverse().map(ev => `<div class="log-row">[${esc(ev.level)}] ${esc(ev.message)}</div>`).join('') : '<div style="color:#A3A8B5;">No events recorded yet.</div>'}
+        </div>
+      `;
+      root.appendChild(el);
+    }
 
-      async function postAction(path) {
-        try {
-          const r = await api(path, { method: "POST" });
-          showToast(r.message || "Done.", false);
-          loadStatus();
-          loadEvents();
-        } catch (e) { showToast(e.message, true); }
+    function renderView() {
+      renderShellStatus();
+      const root = document.getElementById('viewRoot');
+      root.innerHTML = '';
+      root.classList.remove('view-animate');
+      void root.offsetWidth;
+      root.classList.add('view-animate');
+
+      if (state.loadState === 'loading') {
+        root.innerHTML = '<div class="card" style="max-width:480px;margin-top:40px;"><div style="font-weight:700;margin-bottom:6px;">Loading Host Dashboard...</div><div style="color:#A3A8B5;">Reading hardware encoder, Steam library, and network status.</div></div>';
+        return;
+      }
+      if (state.loadState === 'error') {
+        root.innerHTML = `<div class="card" style="max-width:520px;margin-top:40px;border-color:rgba(220,38,38,0.65);"><h1 style="margin:0 0 8px;font-size:18px;">Host connection error</h1><p style="margin:0 0 14px;color:#A3A8B5;">${esc(state.errorMsg)}</p><button type="button" class="btn-play" onclick="refreshAll(false)">Retry</button></div>`;
+        return;
       }
 
-      $("restoreDisplaysBtn").addEventListener("click", function () { postAction("/api/displays/restore"); });
-      $("rescueWindowsBtn").addEventListener("click", function () { postAction("/api/displays/rescue"); });
-      $("stopStreamBtn").addEventListener("click", function () { postAction("/api/stream/stop"); });
-      $("forceStopBtn").addEventListener("click", function () { postAction("/api/stream/stop"); });
-      $("reloadEventsBtn").addEventListener("click", loadEvents);
-      $("recheckDriversBtn").addEventListener("click", async function () {
-        await loadStatus();
-        showToast("Driver status refreshed.", false);
-      });
+      if (state.page === 'home') renderHome(root);
+      else if (state.page === 'library') renderLibrary(root);
+      else if (state.page === 'detail') renderDetail(root);
+      else if (state.page === 'pairing') renderPairing(root);
+      else if (state.page === 'settings') renderSettings(root);
+      else renderLogs(root);
+    }
 
-      loadStatus();
-      loadGames();
-      loadEvents();
-      setInterval(loadStatus, 4000);
-    })();
+    function navigate(p) { state.page = p; renderView(); }
+    function openDetail(id) { state.selectedGameId = id; state.hoveredGameId = id; state.page = 'detail'; renderView(); }
+    function setLibraryTab(t) { state.libraryTab = t; renderView(); }
+    function setSourceFilter(src) { state.sourceFilter = src; renderView(); }
+    function setSort(v) { state.sortBy = v; renderView(); }
+    function setLaunchMode(m) { state.launchMode = m; renderView(); }
+    function toggleSidebar() {
+      const sb = document.getElementById('sidebar');
+      const collapsed = sb.classList.toggle('collapsed');
+      document.getElementById('collapseBtn').setAttribute('aria-expanded', String(!collapsed));
+    }
+
+    async function launchGame(id) {
+      state.recents = [id, ...state.recents.filter(x => x !== id)].slice(0, 6);
+      saveRecents();
+      renderRecents();
+      try {
+        const res = await apiJson(`/api/games/${id}/launch`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ mode: state.launchMode })
+        });
+        showToast(res.message || 'Launching game...');
+      } catch (err) {
+        showToast('Launch error: ' + err.message);
+      }
+    }
+
+    async function deleteGame(id) {
+      try {
+        await apiJson(`/api/games/${id}`, { method: 'DELETE' });
+        showToast('Removed custom game');
+        state.page = 'library';
+        refreshAll(false);
+      } catch (err) {
+        showToast('Remove error: ' + err.message);
+      }
+    }
+
+    async function rescanGames() {
+      try {
+        const resp = await apiJson('/api/games/rescan', { method: 'POST' });
+        state.games = resp.games || [];
+        renderRecents();
+        renderView();
+        showToast(`Scanned ${state.games.length} game(s)`);
+      } catch (err) {
+        showToast('Rescan failed: ' + err.message);
+      }
+    }
+
+    async function stopActiveStream() {
+      try {
+        const res = await apiJson('/api/stream/stop', { method: 'POST' });
+        showToast(res.message || 'Stream stopped');
+        refreshAll(false);
+      } catch (err) { showToast(err.message); }
+    }
+
+    async function restoreDisplays() {
+      try {
+        const res = await apiJson('/api/displays/restore', { method: 'POST' });
+        showToast(res.message || 'Displays restored');
+      } catch (err) { showToast(err.message); }
+    }
+
+    async function rescueWindows() {
+      try {
+        const res = await apiJson('/api/displays/rescue', { method: 'POST' });
+        showToast(res.message || 'Windows checked');
+      } catch (err) { showToast(err.message); }
+    }
+
+    async function copyTicket() {
+      const uri = state.status?.ticket_uri || '';
+      if (!uri) return showToast('Pairing ticket unavailable');
+      try {
+        await navigator.clipboard.writeText(uri);
+        showToast('Pairing ticket copied');
+      } catch (_) {
+        showToast(uri);
+      }
+    }
+
+    function openModal(html) {
+      const mb = document.getElementById('modalBackdrop');
+      mb.innerHTML = `<div class="modal-card">${html}</div>`;
+      mb.classList.add('open');
+      const first = mb.querySelector('input, button');
+      if (first) first.focus();
+    }
+    function closeModal() {
+      const mb = document.getElementById('modalBackdrop');
+      mb.classList.remove('open');
+      mb.innerHTML = '';
+    }
+
+    function openQrModal() {
+      const s = state.status;
+      openModal(`
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;">
+          <h2 style="margin:0;font-size:16px;">Pair Mobile or PC Client</h2>
+          <button type="button" class="btn-icon" style="min-width:38px;min-height:38px;" onclick="closeModal()" aria-label="Close">✕</button>
+        </div>
+        <div style="display:flex;flex-wrap:wrap;gap:16px;align-items:center;margin-bottom:14px;">
+          <div class="qr-box"><img src="/api/qr.svg" alt="Pairing QR" width="176" height="176" /></div>
+          <div style="flex:1;min-width:180px;font-size:12px;color:#A3A8B5;">
+            <div style="font-size:14px;font-weight:700;color:#FFFFFF;margin-bottom:6px;">${esc(s?.host_name || 'Host')}</div>
+            <div style="margin-bottom:6px;">${esc(s?.wan_summary || '')}</div>
+            <div>Scan from Android app to connect automatically.</div>
+          </div>
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;">
+          <button type="button" class="btn-ghost" onclick="closeModal()">Close</button>
+          <button type="button" class="btn-play" onclick="copyTicket()">Copy Ticket</button>
+        </div>
+      `);
+    }
+
+    function openAddGameModal() {
+      openModal(`
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;">
+          <h2 style="margin:0;font-size:16px;">Add Custom Game</h2>
+          <button type="button" class="btn-icon" style="min-width:38px;min-height:38px;" onclick="closeModal()" aria-label="Close">✕</button>
+        </div>
+        <p style="margin:0 0 14px;font-size:12px;color:#A3A8B5;">Icon and banner artwork are detected automatically from the Windows executable or Steam metadata.</p>
+        <form id="addGameForm" style="display:flex;flex-direction:column;gap:12px;">
+          <div class="field">
+            <label for="addTitle">Game Title</label>
+            <input id="addTitle" type="text" required placeholder="Example: Resident Evil 4" />
+          </div>
+          <div class="field">
+            <label for="addExe">Windows Executable Path</label>
+            <input id="addExe" type="text" required placeholder="D:\\Games\\RE4\\re4.exe" />
+          </div>
+          <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
+            <button type="button" class="btn-ghost" onclick="closeModal()">Cancel</button>
+            <button type="submit" class="btn-play">Add Game</button>
+          </div>
+        </form>
+      `);
+      document.getElementById('addGameForm').onsubmit = async (e) => {
+        e.preventDefault();
+        const title = document.getElementById('addTitle').value.trim();
+        const exe = document.getElementById('addExe').value.trim();
+        if (!title || !exe) return;
+        try {
+          const resp = await apiJson('/api/games', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ title, exe, cover: null })
+          });
+          state.games = resp.games || [];
+          closeModal();
+          renderRecents();
+          renderView();
+          showToast(`Added "${title}"`);
+        } catch (err) {
+          showToast('Error: ' + err.message);
+        }
+      };
+    }
+
+    document.getElementById('searchInput').addEventListener('input', (e) => {
+      state.search = e.target.value;
+      if (state.page !== 'home' && state.page !== 'library') state.page = 'library';
+      scheduleStoreSearch();
+      renderView();
+    });
+
+    window.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeModal(); });
+    document.getElementById('modalBackdrop').addEventListener('click', (e) => {
+      if (e.target.id === 'modalBackdrop') closeModal();
+    });
+
+    refreshAll(false);
+    setInterval(() => refreshAll(true), 4000);
   </script>
 </body>
 </html>

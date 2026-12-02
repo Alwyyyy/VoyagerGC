@@ -9,11 +9,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 use voyager_protocol::abr::NetworkTelemetry;
-use voyager_protocol::audio_codec::decode_stereo_ima_adpcm;
+use voyager_protocol::audio_codec::decode_ima_adpcm;
 use voyager_protocol::device::DeviceProfile;
 use voyager_protocol::library::LaunchMode;
 use voyager_protocol::media::{FrameReassembler, VideoCodecFormat};
-use voyager_protocol::packet::{GamepadState, Packet};
+use voyager_protocol::packet::{GamepadState, MouseState, Packet};
 use voyager_protocol::pairing::PairingTicket;
 use voyager_transport::crypto::{PeerRole, SessionCipher};
 use voyager_transport::lan_beacon::discover_lan_host;
@@ -31,15 +31,13 @@ enum ClientCommand {
         title: String,
         exe_path: String,
     },
-    StartStream {
-        phone: bool,
-        width: u16,
-        height: u16,
-        fps: u8,
-        codec: VideoCodecFormat,
+    InstallSteamGame {
+        app_id: String,
     },
+    StartStream(StreamRequest),
     StopStream,
     Gamepad(GamepadState),
+    Mouse(MouseState),
     Stop,
 }
 
@@ -71,7 +69,7 @@ pub extern "system" fn Java_dev_alwyyyy_voyagergc_VoyagerBridge_nativeNegotiateP
     };
     let target = profile.negotiate_stream_target(
         requested_height.max(360) as u32,
-        requested_fps.clamp(30, 120) as u32,
+        requested_fps.clamp(15, 240) as u32,
     );
     let Ok(out) = serde_json::to_string(&target) else {
         return std::ptr::null_mut();
@@ -169,7 +167,7 @@ pub extern "system" fn Java_dev_alwyyyy_voyagergc_VoyagerBridge_nativeStartSessi
                 client_name: name_str,
                 device: profile,
                 requested_max_height: requested_height.max(360) as u32,
-                requested_fps: requested_fps.clamp(30, 120) as u32,
+                requested_fps: requested_fps.clamp(15, 240) as u32,
             };
 
             async fn send_race_hello(
@@ -355,19 +353,43 @@ pub extern "system" fn Java_dev_alwyyyy_voyagergc_VoyagerBridge_nativeStartSessi
             let mut last_keyframe_request = None::<tokio::time::Instant>;
             let mut assembled_frames = 0u32;
             let mut missing_frames = 0u32;
+            let mut fec_recoveries = 0u64;
+            let mut shard_stats = VideoShardStats::default();
+            let mut last_stats_tick = tokio::time::Instant::now();
+            let mut previous_rtt_sample_ms: Option<f32> = None;
             let mut pad_seq = 0u32;
+            let mut mouse_seq = 0u32;
             let mut telemetry_tick = tokio::time::interval(Duration::from_secs(1));
+            telemetry_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             let mut fps_counter = 0i32;
             let mut measured_rtt_ms = 4.0f32;
             let mut rtt_jitter_ms = 1.0f32;
             let mut last_rx = tokio::time::Instant::now();
+            let mut last_video = tokio::time::Instant::now();
+
             let mut reconnecting = false;
             let mut pending_stop=false;
-            let mut active_stream: Option<(u16, u16, u8, VideoCodecFormat,bool)> = None;
+            let mut active_stream: Option<StreamRequest> = None;
 
             while run_bg.load(Ordering::SeqCst) {
                 let incoming: Option<(Packet, Option<std::net::SocketAddr>)> = tokio::select! {
                     _ = telemetry_tick.tick() => {
+                        let elapsed = last_stats_tick.elapsed().as_secs_f64().max(0.001);
+                        last_stats_tick = tokio::time::Instant::now();
+                        let frame_loss_pct = 100.0 * missing_frames as f32 /
+                            missing_frames.saturating_add(assembled_frames).max(1) as f32;
+                        let packet_loss_pct = shard_stats.sample_loss();
+                        if active_stream.is_some() {
+                            let json = serde_json::json!({
+                                "rtt_ms": measured_rtt_ms,
+                                "rtt_jitter_ms": rtt_jitter_ms,
+                                "packet_loss_pct": packet_loss_pct,
+                                "frame_loss_pct": frame_loss_pct,
+                                "fec_recoveries_per_second": fec_recoveries as f64 / elapsed,
+                                "accepted_fps": f64::from(fps_counter) / elapsed,
+                            });
+                            notify_string(&jvm, &cb_ref, "onStreamStatsJson", &json.to_string());
+                        }
                         if pending_stop {
                             send_active_packet(&endpoint,udp_peer,relay_conn.as_ref(),&Packet::StopStream).await;
                         }
@@ -388,13 +410,43 @@ pub extern "system" fn Java_dev_alwyyyy_voyagergc_VoyagerBridge_nativeStartSessi
                                 let _ = conn.send_packet(&hello).await;
                             }
                         } else {
+                            if let Some(mut request) = active_stream {
+                                if request.codec != VideoCodecFormat::JpegBaseline
+                                    && last_video.elapsed() >= Duration::from_millis(700)
+                                    && last_keyframe_request
+                                        .is_none_or(|last| last.elapsed() >= Duration::from_millis(250))
+                                {
+                                    last_keyframe_request = Some(tokio::time::Instant::now());
+                                    awaiting_keyframe = true;
+                                    send_active_packet(
+                                        &endpoint,
+                                        udp_peer,
+                                        relay_conn.as_ref(),
+                                        &Packet::RequestKeyframe,
+                                    )
+                                    .await;
+                                }
+                                if request.codec != VideoCodecFormat::JpegBaseline
+                                    && last_video.elapsed() >= Duration::from_secs(3)
+                                {
+                                    request.codec = VideoCodecFormat::JpegBaseline;
+                                    request.fps = request.fps.min(60);
+                                    active_stream = Some(request);
+                                    reassembler = FrameReassembler::new();
+                                    last_frame = None;
+                                    shard_stats = VideoShardStats::default();
+                                    awaiting_keyframe = true;
+                                    send_active_packet(&endpoint, udp_peer, relay_conn.as_ref(), &request.packet()).await;
+                                    notify_string(&jvm, &cb_ref, "onStatusNote", "Video recovery mode enabled");
+                                }
+                            }
                             send_active_packet(&endpoint, udp_peer, relay_conn.as_ref(), &Packet::Ping {
                                 client_time_us: now_micros(),
                             }).await;
                             send_active_packet(&endpoint, udp_peer, relay_conn.as_ref(), &Packet::TelemetryFeedback(NetworkTelemetry {
                                 rtt_ms: measured_rtt_ms,
                                 jitter_ms: rtt_jitter_ms,
-                                packet_loss_pct: 100.0 * missing_frames as f32 / (missing_frames.saturating_add(assembled_frames)).max(1) as f32,
+                                packet_loss_pct: frame_loss_pct.max(packet_loss_pct),
                                 decode_ms: 0.0,
                                 client_queue_frames: 0,
                             })).await;
@@ -404,6 +456,7 @@ pub extern "system" fn Java_dev_alwyyyy_voyagergc_VoyagerBridge_nativeStartSessi
                         fps_counter = 0;
                         assembled_frames = 0;
                         missing_frames = 0;
+                        fec_recoveries = 0;
                         None
                     }
                     cmd = rx.recv() => {
@@ -423,19 +476,34 @@ pub extern "system" fn Java_dev_alwyyyy_voyagergc_VoyagerBridge_nativeStartSessi
                                     cover_path: None,
                                 }).await;
                             }
-                            Some(ClientCommand::StartStream { phone, width, height, fps, codec }) => {
+                            Some(ClientCommand::InstallSteamGame { app_id }) => {
+                                send_active_packet(&endpoint, udp_peer, relay_conn.as_ref(), &Packet::InstallSteamGame { app_id }).await;
+                            }
+                            Some(ClientCommand::StartStream(request)) => {
                                 pending_stop=false;
-                                active_stream = Some((width, height, fps, codec, phone));
+                                active_stream = Some(request);
+                                assembled_frames = 0;
+                                missing_frames = 0;
+                                fec_recoveries = 0;
+                                fps_counter = 0;
+                                last_video = tokio::time::Instant::now();
                                 reassembler = FrameReassembler::new();
                                 last_frame = None;
+                                    shard_stats = VideoShardStats::default();
                                 awaiting_keyframe = true;
                                 last_keyframe_request = None;
-                                send_active_packet(&endpoint, udp_peer, relay_conn.as_ref(), &stream_request(width,height,fps,codec,phone)).await;
+                                send_active_packet(&endpoint, udp_peer, relay_conn.as_ref(), &request.packet()).await;
                             }
                             Some(ClientCommand::StopStream) => {
                                 pending_stop=true;
                                 active_stream = None;
                                 send_active_packet(&endpoint, udp_peer, relay_conn.as_ref(), &Packet::StopStream).await;
+                            }
+                            Some(ClientCommand::Mouse(state)) => {
+                                if active_stream.is_some() {
+                                    mouse_seq = mouse_seq.wrapping_add(1);
+                                    send_active_packet(&endpoint, udp_peer, relay_conn.as_ref(), &Packet::MouseInput { seq: mouse_seq, state }).await;
+                                }
                             }
                             Some(ClientCommand::Gamepad(state)) => {
                                 pad_seq = pad_seq.wrapping_add(1);
@@ -497,12 +565,14 @@ pub extern "system" fn Java_dev_alwyyyy_voyagergc_VoyagerBridge_nativeStartSessi
                             if reconnecting {
                                 reconnecting = false;
                                 notify_string(&jvm, &cb_ref, "onStatusNote", "Reconnected");
-                                if let Some((width, height, fps, codec,phone)) = active_stream {
+                                if let Some(request) = active_stream {
+                                    last_video = tokio::time::Instant::now();
                                     reassembler = FrameReassembler::new();
                                 last_frame = None;
+                                    shard_stats = VideoShardStats::default();
                                 awaiting_keyframe = true;
                                 last_keyframe_request = None;
-                                    send_active_packet(&endpoint, udp_peer, relay_conn.as_ref(), &stream_request(width,height,fps,codec,phone)).await;
+                                    send_active_packet(&endpoint, udp_peer, relay_conn.as_ref(), &request.packet()).await;
                                 }
                             }
                         }
@@ -510,8 +580,9 @@ pub extern "system" fn Java_dev_alwyyyy_voyagergc_VoyagerBridge_nativeStartSessi
                             let now = now_micros();
                             if now >= client_time_us {
                                 let sample_ms = ((now - client_time_us) as f32 / 1000.0).clamp(0.2, 500.0);
-                                let diff = (sample_ms - measured_rtt_ms).abs();
-                                rtt_jitter_ms = rtt_jitter_ms * 0.75 + diff * 0.25;
+                                if let Some(previous) = previous_rtt_sample_ms.replace(sample_ms) {
+                                    rtt_jitter_ms = rtt_jitter_ms * 0.75 + (sample_ms - previous).abs() * 0.25;
+                                }
                                 measured_rtt_ms = measured_rtt_ms * 0.7 + sample_ms * 0.3;
                             }
                         }
@@ -530,10 +601,15 @@ pub extern "system" fn Java_dev_alwyyyy_voyagergc_VoyagerBridge_nativeStartSessi
                                 notify_string(&jvm, &cb_ref, "onSessionStateJson", &json);
                             }
                         }
-                        Packet::VideoShard(shard) if active_stream.is_some() => {
+                        Packet::VideoShard(shard) if active_stream.is_some_and(|request|
+                            request.codec != VideoCodecFormat::JpegBaseline || shard.codec == VideoCodecFormat::JpegBaseline
+                        ) => {
+                            shard_stats.observe(shard.frame_id, shard.shard_index, shard.data_shards);
                             if let Some(frame) = reassembler.push_shard(shard) {
+                                fec_recoveries += frame.recovered_via_fec as u64;
                                 let skipped = last_frame.map_or(0, |last| frame.frame_id.saturating_sub(last).saturating_sub(1));
                                 last_frame = Some(frame.frame_id);
+                                last_video = tokio::time::Instant::now();
                                 assembled_frames += 1;
                                 missing_frames = missing_frames.saturating_add(skipped);
 
@@ -565,9 +641,22 @@ pub extern "system" fn Java_dev_alwyyyy_voyagergc_VoyagerBridge_nativeStartSessi
                             }
                         }
                         Packet::AudioFrame(audio) => {
-                            let pcm = decode_stereo_ima_adpcm(&audio.payload);
+                            let mut pcm = decode_ima_adpcm(&audio.payload, audio.channels);
+                            if matches!(audio.channels, 6 | 8) {
+                                downmix_for_stereo_callback(&mut pcm, usize::from(audio.channels));
+                            }
                             if !pcm.is_empty() {
                                 notify_audio_pcm(&jvm, &cb_ref, &pcm, audio.sample_rate_hz as i32);
+                            }
+                        }
+                        Packet::GamepadRumble { low_freq, high_freq } if active_stream.is_some() => {
+                            if let Ok(mut env) = jvm.attach_current_thread() {
+                                let _ = env.call_method(
+                                    cb_ref.as_obj(),
+                                    "onGamepadRumble",
+                                    "(II)V",
+                                    &[JValue::Int(i32::from(low_freq)), JValue::Int(i32::from(high_freq))],
+                                );
                             }
                         }
                         Packet::AbrUpdate(dec) => {
@@ -641,6 +730,24 @@ pub extern "system" fn Java_dev_alwyyyy_voyagergc_VoyagerBridge_nativeAddManualG
 }
 
 #[no_mangle]
+pub extern "system" fn Java_dev_alwyyyy_voyagergc_VoyagerBridge_nativeInstallSteamGame<'a>(
+    mut env: JNIEnv<'a>,
+    _class: JClass<'a>,
+    handle_ptr: jlong,
+    app_id: JString<'a>,
+) {
+    if handle_ptr == 0 {
+        return;
+    }
+    let handle = unsafe { &*(handle_ptr as *const SessionHandle) };
+    if let Ok(id) = env.get_string(&app_id) {
+        let _ = handle.tx.send(ClientCommand::InstallSteamGame {
+            app_id: id.to_string_lossy().into_owned(),
+        });
+    }
+}
+
+#[no_mangle]
 pub extern "system" fn Java_dev_alwyyyy_voyagergc_VoyagerBridge_nativeStartStream(
     _env: JNIEnv<'_>,
     _class: JClass<'_>,
@@ -648,25 +755,32 @@ pub extern "system" fn Java_dev_alwyyyy_voyagergc_VoyagerBridge_nativeStartStrea
     width: jint,
     height: jint,
     fps: jint,
-    prefer_h264: jboolean,
+    codec: jint,
     phone: jboolean,
+    manual_bitrate_kbps: jint,
+    full_range: jboolean,
+    hdr: jboolean,
 ) {
     if handle_ptr == 0 {
         return;
     }
     let handle = unsafe { &*(handle_ptr as *const SessionHandle) };
-    let codec = if prefer_h264 != 0 {
-        VideoCodecFormat::H264AnnexB
-    } else {
-        VideoCodecFormat::JpegBaseline
+    let codec = match codec {
+        0 => VideoCodecFormat::JpegBaseline,
+        2 => VideoCodecFormat::HevcAnnexB,
+        _ => VideoCodecFormat::H264AnnexB,
     };
-    let _ = handle.tx.send(ClientCommand::StartStream {
+    let _ = handle.tx.send(ClientCommand::StartStream(StreamRequest {
         phone: phone != 0,
         width: width.clamp(320, 3840) as u16,
         height: height.clamp(180, 2160) as u16,
-        fps: fps.clamp(15, 120) as u8,
+        fps: fps.clamp(15, 240) as u16,
         codec,
-    });
+        manual_bitrate_kbps: (manual_bitrate_kbps != 0)
+            .then(|| manual_bitrate_kbps.clamp(500, 100_000) as u32),
+        full_range: full_range != 0,
+        hdr: hdr != 0,
+    }));
 }
 
 #[no_mangle]
@@ -707,6 +821,38 @@ pub extern "system" fn Java_dev_alwyyyy_voyagergc_VoyagerBridge_nativeSendGamepa
         left_stick_y: ly.clamp(-32768, 32767) as i16,
         right_stick_x: rx.clamp(-32768, 32767) as i16,
         right_stick_y: ry.clamp(-32768, 32767) as i16,
+    }));
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_alwyyyy_voyagergc_VoyagerBridge_nativeSendMouse(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle_ptr: jlong,
+    dx: jint,
+    dy: jint,
+    abs_x: jint,
+    abs_y: jint,
+    is_absolute: jboolean,
+    buttons: jint,
+    wheel_y: jint,
+    wheel_x: jint,
+) {
+    if handle_ptr == 0 {
+        return;
+    }
+    let handle = unsafe { &*(handle_ptr as *const SessionHandle) };
+    let signed = |value: jint| value.clamp(i16::MIN.into(), i16::MAX.into()) as i16;
+    let normalized = |value: jint| value.clamp(0, u16::MAX.into()) as u16;
+    let _ = handle.tx.send(ClientCommand::Mouse(MouseState {
+        dx: signed(dx),
+        dy: signed(dy),
+        abs_x: normalized(abs_x),
+        abs_y: normalized(abs_y),
+        is_absolute: is_absolute != 0,
+        buttons: (buttons & 0x1f) as u8,
+        wheel_y: signed(wheel_y),
+        wheel_x: signed(wheel_x),
     }));
 }
 
@@ -806,6 +952,84 @@ fn notify_video_frame(
     false
 }
 
+// The existing Kotlin session callback accepts stereo only.
+fn downmix_for_stereo_callback(pcm: &mut Vec<i16>, channels: usize) {
+    let frames = pcm.len() / channels;
+    for frame in 0..frames {
+        let src = frame * channels;
+        let center = f32::from(pcm[src + 2]) * 0.707;
+        let rear_weight = if channels == 8 { 0.5 } else { 0.707 };
+        for side in 0..2 {
+            let rear = f32::from(pcm[src + 4 + side]) * rear_weight;
+            let surround = if channels == 8 {
+                f32::from(pcm[src + 6 + side]) * 0.5
+            } else {
+                0.0
+            };
+            let sample = f32::from(pcm[src + side]) + center + rear + surround;
+            pcm[frame * 2 + side] =
+                (sample / (1.707 + rear_weight + if channels == 8 { 0.5 } else { 0.0 })) as i16;
+        }
+    }
+    pcm.truncate(frames * 2);
+}
+
+/// Estimates data-shard loss in frames with at least one observed data shard.
+/// Entirely missing frames are reported separately by the frame sequence gaps.
+#[derive(Default)]
+struct VideoShardStats {
+    pending: std::collections::BTreeMap<u32, ShardSample>,
+    retired: Option<u32>,
+    received: u64,
+    expected: u64,
+}
+
+struct ShardSample {
+    first_seen: tokio::time::Instant,
+    seen: Vec<bool>,
+    received: u16,
+}
+
+impl VideoShardStats {
+    fn observe(&mut self, frame: u32, index: u16, count: u16) {
+        if index >= count || self.retired.is_some_and(|last| frame <= last) {
+            return;
+        }
+        let sample = self.pending.entry(frame).or_insert_with(|| ShardSample {
+            first_seen: tokio::time::Instant::now(),
+            seen: vec![false; usize::from(count)],
+            received: 0,
+        });
+        if sample.seen.len() == usize::from(count) && !sample.seen[usize::from(index)] {
+            sample.seen[usize::from(index)] = true;
+            sample.received += 1;
+        }
+        if self.pending.len() > 64 {
+            self.retire_oldest();
+        }
+    }
+
+    fn retire_oldest(&mut self) {
+        if let Some((frame, sample)) = self.pending.pop_first() {
+            self.retired = Some(frame);
+            self.received += u64::from(sample.received);
+            self.expected += sample.seen.len() as u64;
+        }
+    }
+
+    fn sample_loss(&mut self) -> f32 {
+        while self.pending.first_key_value().is_some_and(|(_, sample)| {
+            usize::from(sample.received) == sample.seen.len()
+                || sample.first_seen.elapsed() >= Duration::from_millis(200)
+        }) {
+            self.retire_oldest();
+        }
+        let received = std::mem::take(&mut self.received);
+        let expected = std::mem::take(&mut self.expected);
+        100.0 * (expected - received) as f32 / expected.max(1) as f32
+    }
+}
+
 fn notify_audio_pcm(jvm: &jni::JavaVM, cb: &GlobalRef, pcm: &[i16], sample_rate: i32) {
     if let Ok(mut env) = jvm.attach_current_thread() {
         if let Ok(arr) = env.new_short_array(pcm.len() as i32) {
@@ -844,27 +1068,51 @@ fn notify_rtt(jvm: &jni::JavaVM, cb: &GlobalRef, rtt_ms: i32) {
     }
 }
 
-fn stream_request(
+#[derive(Clone, Copy)]
+struct StreamRequest {
     width: u16,
     height: u16,
-    fps: u8,
+    fps: u16,
     codec: VideoCodecFormat,
     phone: bool,
-) -> Packet {
-    if phone {
-        Packet::PhoneStream {
+    manual_bitrate_kbps: Option<u32>,
+    full_range: bool,
+    hdr: bool,
+}
+
+impl StreamRequest {
+    fn packet(self) -> Packet {
+        let Self {
             width,
             height,
             fps,
             codec,
-        }
-    } else {
-        Packet::StartStream {
-            width,
-            height,
-            fps,
-            codec,
-            max_frames: 0,
+            phone,
+            manual_bitrate_kbps,
+            full_range,
+            hdr,
+        } = self;
+        if phone {
+            Packet::PhoneStream {
+                width,
+                height,
+                fps,
+                codec,
+                manual_bitrate_kbps,
+                full_range,
+                hdr,
+            }
+        } else {
+            Packet::StartStream {
+                width,
+                height,
+                fps,
+                codec,
+                max_frames: 0,
+                manual_bitrate_kbps,
+                full_range,
+                hdr,
+            }
         }
     }
 }

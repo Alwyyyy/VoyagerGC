@@ -1,4 +1,4 @@
-//! Ultra-low-latency pure-Rust stereo IMA-ADPCM codec (4:1 compression, 0-sample lookahead).
+//! Ultra-low-latency pure-Rust multichannel IMA-ADPCM codec (4:1 compression, 0-sample lookahead).
 //!
 //! Compresses 48 kHz 16-bit stereo PCM (1.536 Mbps) to ~384 kbps with zero external C dependencies,
 //! compiling identically across Windows x64, Linux CI, and Android ARM64.
@@ -79,61 +79,68 @@ impl ChannelState {
 /// Header (6 bytes): `L_pred (i16 LE)`, `L_idx (u8)`, `R_pred (i16 LE)`, `R_idx (u8)`.
 /// Each subsequent byte packs one Left nibble (low 4 bits) and one Right nibble (high 4 bits).
 pub fn encode_stereo_ima_adpcm(pcm_interleaved: &[i16]) -> Vec<u8> {
-    if pcm_interleaved.len() < 2 {
+    encode_ima_adpcm(pcm_interleaved, 2)
+}
+
+/// Encodes 2, 6, or 8 interleaved channels. Each channel has a three-byte
+/// predictor/index header. After the header, each byte stores two adjacent
+/// channels in low/high nibble order. Incomplete trailing PCM frames are ignored.
+pub fn encode_ima_adpcm(pcm: &[i16], channels: u8) -> Vec<u8> {
+    if !matches!(channels, 2 | 6 | 8) || pcm.len() < usize::from(channels) {
         return Vec::new();
     }
-    let frames = pcm_interleaved.len() / 2;
-    let mut left = ChannelState {
-        predictor: i32::from(pcm_interleaved[0]),
-        step_index: 0,
-    };
-    let mut right = ChannelState {
-        predictor: i32::from(pcm_interleaved[1]),
-        step_index: 0,
-    };
-
-    let mut out = Vec::with_capacity(6 + frames.saturating_sub(1));
-    out.extend_from_slice(&(left.predictor as i16).to_le_bytes());
-    out.push(left.step_index as u8);
-    out.extend_from_slice(&(right.predictor as i16).to_le_bytes());
-    out.push(right.step_index as u8);
-
-    for pair in pcm_interleaved[2..].as_chunks::<2>().0 {
-        let ln = left.encode_sample(pair[0]);
-        let rn = right.encode_sample(pair[1]);
-        out.push((ln & 0x0F) | ((rn & 0x0F) << 4));
+    let channels = usize::from(channels);
+    let (first, rest) = pcm.split_at(channels);
+    let mut states = [ChannelState::default(); 8];
+    let mut out = Vec::with_capacity(channels * 3 + rest.len() / 2);
+    for (state, &sample) in states.iter_mut().zip(first) {
+        state.predictor = i32::from(sample);
+        out.extend_from_slice(&sample.to_le_bytes());
+        out.push(0);
+    }
+    for frame in rest.chunks_exact(channels) {
+        for (pair, state) in frame
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .zip(states.as_chunks_mut::<2>().0)
+        {
+            out.push(state[0].encode_sample(pair[0]) | state[1].encode_sample(pair[1]) << 4);
+        }
     }
     out
 }
 
 /// Decodes a self-contained stereo IMA-ADPCM packet back to interleaved 16-bit PCM.
 pub fn decode_stereo_ima_adpcm(packet: &[u8]) -> Vec<i16> {
-    if packet.len() < 6 {
+    decode_ima_adpcm(packet, 2)
+}
+
+/// Decodes a packet using its externally supplied channel count.
+pub fn decode_ima_adpcm(packet: &[u8], channels: u8) -> Vec<i16> {
+    if !matches!(channels, 2 | 6 | 8) {
         return Vec::new();
     }
-    let l_pred = i16::from_le_bytes([packet[0], packet[1]]);
-    let l_idx = i32::from(packet[2]).clamp(0, 88);
-    let r_pred = i16::from_le_bytes([packet[3], packet[4]]);
-    let r_idx = i32::from(packet[5]).clamp(0, 88);
-
-    let mut left = ChannelState {
-        predictor: i32::from(l_pred),
-        step_index: l_idx,
+    let channels = usize::from(channels);
+    let Some((header, body)) = packet.split_at_checked(channels * 3) else {
+        return Vec::new();
     };
-    let mut right = ChannelState {
-        predictor: i32::from(r_pred),
-        step_index: r_idx,
-    };
-
-    let mut pcm = Vec::with_capacity((packet.len() - 6 + 1) * 2);
-    pcm.push(l_pred);
-    pcm.push(r_pred);
-
-    for &byte in &packet[6..] {
-        let ln = byte & 0x0F;
-        let rn = (byte >> 4) & 0x0F;
-        pcm.push(left.decode_nibble(ln));
-        pcm.push(right.decode_nibble(rn));
+    if !body.len().is_multiple_of(channels / 2) {
+        return Vec::new();
+    }
+    let mut states = [ChannelState::default(); 8];
+    let mut pcm = Vec::with_capacity(channels + body.len() * 2);
+    for (&[lo, hi, idx], state) in header.as_chunks::<3>().0.iter().zip(&mut states) {
+        let sample = i16::from_le_bytes([lo, hi]);
+        state.predictor = i32::from(sample);
+        state.step_index = i32::from(idx.min(88));
+        pcm.push(sample);
+    }
+    for frame in body.chunks_exact(channels / 2) {
+        for (&byte, state) in frame.iter().zip(states.as_chunks_mut::<2>().0) {
+            pcm.push(state[0].decode_nibble(byte & 15));
+            pcm.push(state[1].decode_nibble(byte >> 4));
+        }
     }
     pcm
 }
@@ -141,6 +148,27 @@ pub fn decode_stereo_ima_adpcm(packet: &[u8]) -> Vec<i16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preserves_legacy_stereo_bytes() {
+        let input = [100, -100, 107, -107];
+        let packet = [100, 0, 0, 156, 255, 0, 0xc4];
+        assert_eq!(encode_stereo_ima_adpcm(&input), packet);
+        assert_eq!(decode_stereo_ima_adpcm(&packet), input);
+    }
+
+    #[test]
+    fn preserves_surround_channel_order_and_rejects_truncated_frames() {
+        for channels in [6, 8] {
+            let frame: Vec<i16> = (1..=i16::from(channels)).map(|i| i * 1000).collect();
+            let samples = frame.repeat(4);
+            let mut packet = encode_ima_adpcm(&samples, channels);
+            assert_eq!(decode_ima_adpcm(&packet, channels), samples);
+            packet.pop();
+            assert!(decode_ima_adpcm(&packet, channels).is_empty());
+        }
+        assert!(encode_ima_adpcm(&[0; 8], 4).is_empty());
+    }
 
     #[test]
     fn compresses_and_reconstructs_48khz_stereo_sine_wave_at_4x_ratio() {

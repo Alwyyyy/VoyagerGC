@@ -72,13 +72,15 @@ impl DeviceProfile {
     ) -> NegotiatedStreamTarget {
         let display_hz = self.display_refresh_hz.clamp(30, 240);
         let raw_fps = requested_fps
-            .min(self.max_decode_fps.max(30))
+            .min(self.max_decode_fps.max(15))
             .min(display_hz)
-            .clamp(30, 120);
+            .clamp(15, 240);
 
         // Snap to clean display refresh cadence to avoid pulldown micro-stutter
         // (e.g., 120Hz -> 120/60/40/30, 90Hz -> 90/60/45/30, 60Hz -> 60/30).
-        let safe_fps = if raw_fps >= 115 && display_hz >= 120 {
+        let safe_fps = if raw_fps > 120 {
+            raw_fps
+        } else if raw_fps >= 115 && display_hz >= 120 {
             120
         } else if raw_fps >= 85 && display_hz >= 90 {
             90
@@ -87,8 +89,9 @@ impl DeviceProfile {
         } else if raw_fps >= 43 && display_hz == 90 {
             45
         } else {
-            raw_fps.clamp(30, 120)
-        };
+            raw_fps
+        }
+        .min(raw_fps);
 
         let aspect = (self.screen_width.max(1) as f64) / (self.screen_height.max(1) as f64);
 
@@ -193,6 +196,12 @@ mod tests {
             "wifi_band_5ghz": true
         }"#;
         let profile: DeviceProfile = serde_json::from_str(json).expect("deserialize profile");
+        let mut profile_240 = profile.clone();
+        profile_240.display_refresh_hz = 240;
+        profile_240.max_decode_fps = 240;
+        assert_eq!(profile_240.negotiate_stream_target(720, 240).fps, 240);
+        assert_eq!(profile_240.negotiate_stream_target(720, 15).fps, 15);
+
         let target_120 = profile.negotiate_stream_target(720, 120);
         assert_eq!(target_120.fps, 120);
 

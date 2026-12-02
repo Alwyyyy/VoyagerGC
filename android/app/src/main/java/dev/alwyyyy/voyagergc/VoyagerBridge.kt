@@ -25,6 +25,8 @@ interface VoyagerSessionCallback {
     fun onAbrUpdate(bitrateKbps: Int, fecPercentage: Int)
     fun onFpsTick(fps: Int)
     fun onRttMs(rttMs: Int)
+    fun onStreamStatsJson(json: String) {}
+    fun onGamepadRumble(lowFreq: Int, highFreq: Int) {}
 }
 
 /**
@@ -71,7 +73,7 @@ object VoyagerBridge {
                     maxWidth = caps.supportedWidths.upper.coerceAtMost(3840)
                     maxHeight = caps.supportedHeights.upper.coerceAtMost(2160)
                     if (caps.isSizeSupported(1920, 1080)) {
-                        maxFps = caps.getSupportedFrameRatesFor(1920, 1080).upper.toInt().coerceIn(30, 120)
+                        maxFps = caps.getSupportedFrameRatesFor(1920, 1080).upper.toInt().coerceIn(15, 240)
                     }
                 }
             }
@@ -88,7 +90,7 @@ object VoyagerBridge {
                     maxWidth = caps.supportedWidths.upper.coerceAtMost(1920)
                     maxHeight = caps.supportedHeights.upper.coerceAtMost(1080)
                     if (caps.isSizeSupported(1920, 1080)) {
-                        maxFps = caps.getSupportedFrameRatesFor(1920, 1080).upper.toInt().coerceIn(30, 120)
+                        maxFps = caps.getSupportedFrameRatesFor(1920, 1080).upper.toInt().coerceIn(15, 240)
                     }
                     break
                 }
@@ -156,7 +158,23 @@ object VoyagerBridge {
 
     external fun nativeAddManualGame(handle: Long, title: String, exePath: String)
 
-    external fun nativeStartStream(handle: Long, width: Int, height: Int, fps: Int, preferH264: Boolean, phone: Boolean)
+    external fun nativeInstallSteamGame(handle: Long, appId: String)
+
+    external fun nativeStartStream(
+        handle: Long,
+        width: Int,
+        height: Int,
+        fps: Int,
+        codec: Int,
+        phone: Boolean,
+        manualBitrateKbps: Int,
+        fullRange: Boolean,
+        hdr: Boolean,
+    )
+
+    fun nativeStartStream(handle: Long, width: Int, height: Int, fps: Int, preferH264: Boolean, phone: Boolean) {
+        nativeStartStream(handle, width, height, fps, if (preferH264) 1 else 0, phone, 0, false, false)
+    }
 
     external fun nativeStopStream(handle: Long)
 
@@ -169,6 +187,25 @@ object VoyagerBridge {
         ly: Int,
         rx: Int,
         ry: Int,
+    )
+
+    const val MOUSE_LEFT = 1
+    const val MOUSE_RIGHT = 2
+    const val MOUSE_MIDDLE = 4
+    const val MOUSE_BACK = 8
+    const val MOUSE_FORWARD = 16
+
+    /** Sends a button snapshot and motion. Wheel values are signed, with 120 units per detent. */
+    external fun nativeSendMouse(
+        handle: Long,
+        dx: Int,
+        dy: Int,
+        absX: Int,
+        absY: Int,
+        isAbsolute: Boolean,
+        buttons: Int,
+        wheelY: Int,
+        wheelX: Int,
     )
 
     external fun nativeStopSession(handle: Long)

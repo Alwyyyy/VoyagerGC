@@ -1,4 +1,4 @@
-use voyager_protocol::audio_codec::encode_stereo_ima_adpcm;
+use voyager_protocol::audio_codec::encode_ima_adpcm;
 use voyager_protocol::library::LaunchMode;
 use voyager_protocol::media::AudioFramePacket;
 
@@ -69,9 +69,9 @@ impl AudioFramer {
     pub fn encode_pcm_packet(
         &mut self,
         capture_time_us: u64,
-        pcm_interleaved_stereo: &[i16],
+        pcm_interleaved: &[i16],
     ) -> AudioFramePacket {
-        let compressed = encode_stereo_ima_adpcm(pcm_interleaved_stereo);
+        let compressed = encode_ima_adpcm(pcm_interleaved, self.cfg.channels);
         self.next_packet(capture_time_us, compressed)
     }
 }
@@ -154,7 +154,7 @@ impl WasapiLoopbackCapturer {
         }
     }
 
-    /// Drains any available WASAPI loopback buffers and emits a compressed stereo IMA-ADPCM packet.
+    /// Drains any available WASAPI loopback buffers and emits a compressed IMA-ADPCM packet.
     pub fn poll_encoded_packet(
         &mut self,
         framer: &mut AudioFramer,
@@ -163,6 +163,7 @@ impl WasapiLoopbackCapturer {
     ) -> AudioFramePacket {
         use windows::Win32::Media::Audio::AUDCLNT_BUFFERFLAGS_SILENT;
 
+        let output_channels = usize::from(framer.cfg.channels);
         if self.active {
             unsafe {
                 while let Ok(pkt_frames) = self.capture_client.GetNextPacketSize() {
@@ -183,36 +184,35 @@ impl WasapiLoopbackCapturer {
                     let frames = num_frames as usize;
                     if (flags & (AUDCLNT_BUFFERFLAGS_SILENT.0 as u32)) != 0 || data_ptr.is_null() {
                         self.pending_pcm
-                            .resize(self.pending_pcm.len() + frames * 2, 0i16);
+                            .resize(self.pending_pcm.len() + frames * output_channels, 0i16);
                     } else if self.is_float && self.bits_per_sample == 32 {
                         let floats = std::slice::from_raw_parts(
                             data_ptr as *const f32,
                             frames * self.channels,
                         );
-                        for f in 0..frames {
-                            let l = floats[f * self.channels];
-                            let r = if self.channels >= 2 {
-                                floats[f * self.channels + 1]
-                            } else {
-                                l
-                            };
-                            self.pending_pcm.push((l.clamp(-1.0, 1.0) * 32767.0) as i16);
-                            self.pending_pcm.push((r.clamp(-1.0, 1.0) * 32767.0) as i16);
+                        for frame in floats.chunks_exact(self.channels) {
+                            self.pending_pcm.extend((0..output_channels).map(|ch| {
+                                let sample = if frame.len() == 1 && ch < 2 {
+                                    frame[0]
+                                } else {
+                                    frame.get(ch).copied().unwrap_or(0.0)
+                                };
+                                (sample.clamp(-1.0, 1.0) * 32767.0) as i16
+                            }));
                         }
                     } else if self.bits_per_sample == 16 {
                         let samples = std::slice::from_raw_parts(
                             data_ptr as *const i16,
                             frames * self.channels,
                         );
-                        for f in 0..frames {
-                            let l = samples[f * self.channels];
-                            let r = if self.channels >= 2 {
-                                samples[f * self.channels + 1]
-                            } else {
-                                l
-                            };
-                            self.pending_pcm.push(l);
-                            self.pending_pcm.push(r);
+                        for frame in samples.chunks_exact(self.channels) {
+                            self.pending_pcm.extend((0..output_channels).map(|ch| {
+                                if frame.len() == 1 && ch < 2 {
+                                    frame[0]
+                                } else {
+                                    frame.get(ch).copied().unwrap_or(0)
+                                }
+                            }));
                         }
                     }
 
@@ -221,7 +221,7 @@ impl WasapiLoopbackCapturer {
             }
         }
 
-        let needed = target_samples_per_ch * 2;
+        let needed = target_samples_per_ch * output_channels;
         if self.pending_pcm.len() >= needed {
             let chunk: Vec<i16> = self.pending_pcm.drain(..needed).collect();
             // Cap buffered backlog to prevent audio latency drift.
@@ -264,7 +264,7 @@ impl WasapiLoopbackCapturer {
         capture_time_us: u64,
         target_samples_per_ch: usize,
     ) -> AudioFramePacket {
-        let silence = vec![0i16; target_samples_per_ch * 2];
+        let silence = vec![0i16; target_samples_per_ch * usize::from(framer.cfg.channels)];
         framer.encode_pcm_packet(capture_time_us, &silence)
     }
 }

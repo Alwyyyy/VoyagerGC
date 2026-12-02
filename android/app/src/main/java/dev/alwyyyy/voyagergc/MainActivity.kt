@@ -11,10 +11,20 @@ import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -47,6 +57,7 @@ private enum class ConsoleView { MAIN, GAME_DETAIL, SPLASH_LOADING, IN_GAME, QR_
 
 private enum class MainTab(val label: String) {
     HOME("Home"),
+    LIBRARY("Library"),
     DESKTOP("Desktop"),
     SETTINGS("Settings"),
 }
@@ -63,13 +74,82 @@ private data class LibraryGameCard(
     val tag: String,
     val launchTarget: String,
     val appId: String = "",
+    val fallbackImageUrl: String = "",
 )
 
 class MainActivity : ComponentActivity() {
-    private lateinit var gamepadHandler: GamepadHandler
+    private var gamepadHandler: GamepadHandler? = null
+    private var sensorHelper: ControllerSensorHelper? = null
     private val videoDecoder = VideoSurfaceDecoder()
     private val audioPlayer = AudioStreamPlayer()
     private var nativeHandle: Long = 0L
+    private var nativeLoadedFlag: Boolean = false
+    private var physicalGamepadState = MobileGamepadState()
+    private var overlayGamepadState = MobileGamepadState()
+
+    private fun clampStickSum(a: Short, b: Short): Int =
+        (a.toInt() + b.toInt()).coerceIn(-32767, 32767)
+
+    private fun sendCombinedGamepadToHost() {
+        val h = nativeHandle
+        if (nativeLoadedFlag && h != 0L) {
+            val p = physicalGamepadState
+            val o = overlayGamepadState
+            VoyagerBridge.nativeSendGamepad(
+                h,
+                p.buttonsMask or o.buttonsMask,
+                maxOf(p.leftTrigger, o.leftTrigger),
+                maxOf(p.rightTrigger, o.rightTrigger),
+                clampStickSum(p.leftStickX, o.leftStickX),
+                clampStickSum(p.leftStickY, o.leftStickY),
+                clampStickSum(p.rightStickX, o.rightStickX),
+                clampStickSum(p.rightStickY, o.rightStickY),
+            )
+        }
+    }
+
+    private fun sendMouseToHost(
+        dx: Int,
+        dy: Int,
+        absX: Int,
+        absY: Int,
+        isAbsolute: Boolean,
+        buttons: Int,
+        wheelY: Int,
+        wheelX: Int,
+    ) {
+        val h = nativeHandle
+        if (nativeLoadedFlag && h != 0L) {
+            VoyagerBridge.nativeSendMouse(h, dx, dy, absX, absY, isAbsolute, buttons, wheelY, wheelX)
+        }
+    }
+
+    private fun applyGamepadConfig(
+        config: GamepadConfig,
+        inGame: Boolean,
+        activeController: android.view.InputDevice?,
+    ) {
+        gamepadHandler?.close()
+        sensorHelper?.close()
+        val handler = GamepadHandler(
+            config = config,
+            onMouseDelta = { dx, dy, wheelY, buttonsMask ->
+                sendMouseToHost(dx, dy, 0, 0, false, buttonsMask, wheelY, 0)
+            },
+            onInputChanged = { state ->
+                physicalGamepadState = state
+                sendCombinedGamepadToHost()
+            },
+        )
+        gamepadHandler = handler
+        val sensors = ControllerSensorHelper(this, config) { yaw, pitch, seconds ->
+            handler.applyGyro(yaw, pitch, seconds)
+        }
+        sensorHelper = sensors
+        if (inGame && config.enableMotionSensors) {
+            sensors.start(activeController)
+        }
+    }
 
     @Suppress("DEPRECATION")
     private fun detectDisplayRefreshHz(): Float {
@@ -119,13 +199,22 @@ class MainActivity : ComponentActivity() {
 
         val decoderCaps = VoyagerBridge.probeHardwareDecoder()
         val nativeLoaded = VoyagerBridge.tryLoadNativeEngine()
+        nativeLoadedFlag = nativeLoaded
         val metrics = resources.displayMetrics
         val screenW = maxOf(metrics.widthPixels, metrics.heightPixels)
         val screenH = minOf(metrics.widthPixels, metrics.heightPixels)
         val displayHz = detectDisplayRefreshHz()
         val hasPhysicalGamepad = VoyagerBridge.detectPhysicalGamepadConnected()
 
-        videoDecoder.setTargetFrameRate(displayHz.roundToInt().coerceIn(30, 120), displayHz)
+        val initialSettings = MoonlightSettingsState.load(prefs, displayHz.roundToInt(), hasPhysicalGamepad)
+        videoDecoder.setTargetFrameRate(initialSettings.resolveEffectiveFps(displayHz.roundToInt()), displayHz)
+        videoDecoder.setFramePacingMode(initialSettings.framePacing)
+        videoDecoder.setDisplayOptions(
+            initialSettings.allowRefreshRateDrop,
+            initialSettings.forceFullRange,
+            initialSettings.enableHdr,
+        )
+        audioPlayer.setSystemEqualizerEnabled(this, initialSettings.enableSystemEqualizer)
 
         val profileJson = VoyagerBridge.buildDeviceProfileJson(
             caps = decoderCaps,
@@ -136,23 +225,7 @@ class MainActivity : ComponentActivity() {
             wifiBand5Ghz = true,
         )
 
-        fun sendGamepadToHost(state: MobileGamepadState) {
-            val h = nativeHandle
-            if (nativeLoaded && h != 0L) {
-                VoyagerBridge.nativeSendGamepad(
-                    h,
-                    state.buttonsMask,
-                    state.leftTrigger,
-                    state.rightTrigger,
-                    state.leftStickX.toInt(),
-                    state.leftStickY.toInt(),
-                    state.rightStickX.toInt(),
-                    state.rightStickY.toInt(),
-                )
-            }
-        }
-
-        gamepadHandler = GamepadHandler { state -> sendGamepadToHost(state) }
+        applyGamepadConfig(initialSettings.toGamepadConfig(), inGame = false, activeController = null)
 
         setContent {
             VoyagerCloudApp(
@@ -177,7 +250,19 @@ class MainActivity : ComponentActivity() {
                 },
                 videoDecoder = videoDecoder,
                 audioPlayer = audioPlayer,
-                onSendGamepad = { sendGamepadToHost(it) },
+                onSendOverlayGamepad = { state ->
+                    overlayGamepadState = state
+                    sendCombinedGamepadToHost()
+                },
+                onSendMouse = { dx, dy, ax, ay, isAbs, btns, wy, wx ->
+                    sendMouseToHost(dx, dy, ax, ay, isAbs, btns, wy, wx)
+                },
+                onUpdateGamepadConfig = { cfg, inGame, dev ->
+                    applyGamepadConfig(cfg, inGame, dev)
+                },
+                onGamepadRumble = { low, high ->
+                    gamepadHandler?.onGamepadRumble(this@MainActivity, low, high)
+                },
                 onHandleChanged = { nativeHandle = it },
                 runOnUi = { block -> runOnUiThread(block) },
             )
@@ -185,12 +270,12 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (gamepadHandler.handleKeyEvent(event)) return true
+        if (gamepadHandler?.handleKeyEvent(event) == true) return true
         return super.dispatchKeyEvent(event)
     }
 
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
-        if (gamepadHandler.handleMotionEvent(event)) return true
+        if (gamepadHandler?.handleMotionEvent(event) == true) return true
         return super.dispatchGenericMotionEvent(event)
     }
 
@@ -203,6 +288,8 @@ class MainActivity : ComponentActivity() {
             } catch (_: Throwable) {
             }
         }
+        sensorHelper?.close()
+        gamepadHandler?.close()
         videoDecoder.release()
         audioPlayer.release()
         super.onDestroy()
@@ -222,30 +309,113 @@ private fun VoyagerCloudApp(
     onRequestLandscape: (Boolean) -> Unit,
     videoDecoder: VideoSurfaceDecoder,
     audioPlayer: AudioStreamPlayer,
-    onSendGamepad: (MobileGamepadState) -> Unit,
+    onSendOverlayGamepad: (MobileGamepadState) -> Unit,
+    onSendMouse: (Int, Int, Int, Int, Boolean, Int, Int, Int) -> Unit,
+    onUpdateGamepadConfig: (GamepadConfig, Boolean, android.view.InputDevice?) -> Unit,
+    onGamepadRumble: (Int, Int) -> Unit,
     onHandleChanged: (Long) -> Unit,
     runOnUi: (() -> Unit) -> Unit,
 ) {
-    val panelHzInt = displayRefreshHz.roundToInt().coerceIn(30, 120)
+    val panelHzInt = displayRefreshHz.roundToInt().coerceIn(30, 240)
     var view by remember { mutableStateOf(ConsoleView.MAIN) }
     var activeTab by remember { mutableStateOf(MainTab.HOME) }
     var selectedMode by remember { mutableStateOf(MobileLaunchMode.PRIVATE_MONITOR_OFF) }
-    var requestedFpsCap by remember { mutableIntStateOf(panelHzInt.coerceIn(30, 120)) }
-    var requestedResHeight by remember { mutableIntStateOf(720) }
-    var customW by remember { mutableStateOf("1920") }
-    var customH by remember { mutableStateOf("1080") }
-    var phoneDisplay by remember { mutableStateOf(false) }
     var videoAspect by remember { mutableFloatStateOf(16f / 9f) }
     val ctx = androidx.compose.ui.platform.LocalContext.current
-    var vsyncPacerEnabled by remember { mutableStateOf(false) }
-    var showTouchGamepad by remember { mutableStateOf(!hasPhysicalGamepad) }
-    var showStatsHud by remember { mutableStateOf(true) }
+    val profilePrefs = remember { ctx.getSharedPreferences("voyager_prefs", Context.MODE_PRIVATE) }
+    var mlSettings by remember {
+        mutableStateOf(MoonlightSettingsState.load(profilePrefs, panelHzInt, hasPhysicalGamepad))
+    }
+    fun updateSettings(next: MoonlightSettingsState) {
+        mlSettings = next
+        next.save(profilePrefs)
+    }
+    var detectedGamepads by remember { mutableStateOf<List<android.view.InputDevice>>(emptyList()) }
+    val effectiveFpsCap = mlSettings.resolveEffectiveFps(panelHzInt)
+
+    DisposableEffect(mlSettings.autoDetectGamepad) {
+        val observer = mlSettings.toGamepadConfig().observeGamepads(ctx) { list ->
+            detectedGamepads = list
+        }
+        onDispose { observer.close() }
+    }
+
+    LaunchedEffect(
+        mlSettings.framePacing,
+        mlSettings.allowRefreshRateDrop,
+        mlSettings.forceFullRange,
+        mlSettings.enableHdr,
+        effectiveFpsCap,
+    ) {
+        videoDecoder.setTargetFrameRate(effectiveFpsCap, displayRefreshHz)
+        videoDecoder.setFramePacingMode(mlSettings.framePacing)
+        videoDecoder.setDisplayOptions(
+            mlSettings.allowRefreshRateDrop,
+            mlSettings.forceFullRange,
+            mlSettings.enableHdr,
+        )
+    }
+
+    LaunchedEffect(mlSettings.enableSystemEqualizer) {
+        audioPlayer.setSystemEqualizerEnabled(ctx, mlSettings.enableSystemEqualizer)
+    }
+
+    LaunchedEffect(mlSettings.toGamepadConfig(), view, detectedGamepads) {
+        onUpdateGamepadConfig(
+            mlSettings.toGamepadConfig(),
+            view == ConsoleView.IN_GAME,
+            detectedGamepads.firstOrNull(),
+        )
+    }
 
     val localArt = remember { mutableStateMapOf<String, android.graphics.Bitmap>() }
+    val recentIds = remember { mutableStateListOf<String>() }
     var activeGame by remember { mutableStateOf<LibraryGameCard?>(null) }
     var searchQuery by remember { mutableStateOf("") }
+    var sourceFilter by remember { mutableStateOf("All") }
+    var libraryTab by remember { mutableStateOf("my") }
+    val storeResults = remember { mutableStateListOf<LibraryGameCard>() }
+    var storeLoading by remember { mutableStateOf(false) }
+    var downloadStoreGame by remember { mutableStateOf<LibraryGameCard?>(null) }
     var showAddDialog by remember { mutableStateOf(false) }
     var showPairDialog by remember { mutableStateOf(false) }
+    var showProfileDialog by remember { mutableStateOf(false) }
+    var profileName by remember { mutableStateOf(profilePrefs.getString("profile_name", "Player") ?: "Player") }
+    var profileColorHex by remember { mutableStateOf(profilePrefs.getString("profile_color", "#0E7C5A") ?: "#0E7C5A") }
+    var profileAvatarBitmap by remember {
+        mutableStateOf(
+            runCatching {
+                val f = java.io.File(ctx.filesDir, "profile_avatar.jpg")
+                if (f.exists()) android.graphics.BitmapFactory.decodeFile(f.absolutePath) else null
+            }.getOrNull(),
+        )
+    }
+    var draftProfileName by remember { mutableStateOf(profileName) }
+    val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            runCatching {
+                ctx.contentResolver.openInputStream(uri)?.use { input ->
+                    val raw = android.graphics.BitmapFactory.decodeStream(input)
+                    if (raw != null) {
+                        val size = minOf(raw.width, raw.height)
+                        val cropped = android.graphics.Bitmap.createBitmap(
+                            raw,
+                            (raw.width - size) / 2,
+                            (raw.height - size) / 2,
+                            size,
+                            size,
+                        )
+                        val scaled = android.graphics.Bitmap.createScaledBitmap(cropped, 256, 256, true)
+                        val outFile = java.io.File(ctx.filesDir, "profile_avatar.jpg")
+                        outFile.outputStream().use { out ->
+                            scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, 88, out)
+                        }
+                        profileAvatarBitmap = scaled
+                    }
+                }
+            }
+        }
+    }
     var ticketInput by remember { mutableStateOf(initialSavedTicket) }
     var newGameTitle by remember { mutableStateOf("") }
     var newGameExe by remember { mutableStateOf("") }
@@ -266,19 +436,58 @@ private fun VoyagerCloudApp(
     var liveRttMs by remember { mutableIntStateOf(0) }
     var liveBitrateKbps by remember { mutableIntStateOf(7000) }
     var liveFecPct by remember { mutableIntStateOf(10) }
+    var liveStreamW by remember { mutableIntStateOf(0) }
+    var liveStreamH by remember { mutableIntStateOf(0) }
+    var liveCodecLabel by remember { mutableStateOf("H.264") }
+    var liveRttExactMs by remember { mutableDoubleStateOf(0.0) }
+    var liveJitterMs by remember { mutableDoubleStateOf(0.0) }
+    var livePacketLossPct by remember { mutableDoubleStateOf(0.0) }
+    var liveFrameLossPct by remember { mutableDoubleStateOf(0.0) }
+    var liveFecRecPerSec by remember { mutableDoubleStateOf(0.0) }
+    var liveAcceptedFps by remember { mutableDoubleStateOf(0.0) }
+    var liveDecodeMs by remember { mutableDoubleStateOf(0.0) }
+    var liveQueuedFrames by remember { mutableIntStateOf(0) }
+    var liveDroppedFrames by remember { mutableLongStateOf(0L) }
+    var statsPopupExpanded by remember { mutableStateOf(mlSettings.showPerfStats) }
+    var postStreamReport by remember { mutableStateOf<PostStreamLatencyReport?>(null) }
+    var sessionStartedMs by remember { mutableLongStateOf(0L) }
+    var sessionRttSum by remember { mutableDoubleStateOf(0.0) }
+    var sessionJitterSum by remember { mutableDoubleStateOf(0.0) }
+    var sessionLossSum by remember { mutableDoubleStateOf(0.0) }
+    var sessionFpsSum by remember { mutableDoubleStateOf(0.0) }
+    var sessionSamples by remember { mutableIntStateOf(0) }
     var splashStatus by remember { mutableStateOf("Starting game on PC...") }
+
+    LaunchedEffect(view, mlSettings.showPerfStats) {
+        if (view == ConsoleView.IN_GAME) {
+            statsPopupExpanded = mlSettings.showPerfStats
+        }
+    }
+
+    LaunchedEffect(view) {
+        if (view == ConsoleView.IN_GAME) {
+            while (true) {
+                val snap = videoDecoder.snapshotStats()
+                liveDecodeMs = snap.decodeMs
+                liveQueuedFrames = snap.queuedFrames
+                liveDroppedFrames = snap.droppedFrames
+                kotlinx.coroutines.delay(500)
+            }
+        }
+    }
 
     val games = remember { mutableStateListOf<LibraryGameCard>() }
 
-    // Clean Dark + Blue + White console palette
-    val bg = Color(0xFF081416)
-    val surface = Color(0xFF102327)
-    val surfaceElevated = Color(0xFF193438)
-    val border = Color(0xFF26334D)
-    val accent = Color(0xFF5CE0C5)
-    val accentInk = Color(0xFF082322)
-    val greenOk = Color(0xFF60A5FA)
-    val muted = Color(0xFF94A3B8)
+    // Xbox Cloud-inspired Matte Charcoal + Voyager Teal-Emerald palette
+    val bg = Color(0xFF151619)
+    val sidebarBg = Color(0xFF1B1C20)
+    val surface = Color(0xFF23252B)
+    val surfaceElevated = Color(0xFF2C2F37)
+    val border = Color(0xFF30343E)
+    val playGreen = Color(0xFF0E7C5A)
+    val accent = Color(0xFF34D399)
+    val accentInk = Color(0xFF061B14)
+    val muted = Color(0xFFA3A8B5)
 
     LaunchedEffect(view) {
         onRequestLandscape(view == ConsoleView.IN_GAME || view == ConsoleView.SPLASH_LOADING)
@@ -293,42 +502,94 @@ private fun VoyagerCloudApp(
             (minOf(mode.physicalWidth,mode.physicalHeight).coerceIn(180,2160) and -2)
     }
     fun startStreamNow(handle: Long) {
-        val streamFps = requestedFpsCap.coerceIn(30, 120)
-        val (streamW, streamH) = if (phoneDisplay) {
-            phoneSize()
-        } else if (requestedResHeight == -1) {
-            customW.toInt() to customH.toInt()
-        } else if (requestedResHeight == 0) {
-            negotiatedW to negotiatedH
-        } else {
-            val h = (requestedResHeight and 1.inv()).coerceIn(360, 1080)
-            val aspectW = ((h.toLong() * negotiatedW.coerceAtLeast(1)) / negotiatedH.coerceAtLeast(1))
-                .toInt()
-                .coerceIn(480, 1920) and 1.inv()
-            aspectW to h
+        val streamFps = mlSettings.resolveEffectiveFps(panelHzInt)
+        val isPhone = mlSettings.isPhoneDisplayMode()
+        val (streamW, streamH) = mlSettings.resolveStreamDimensions(negotiatedW, negotiatedH) { phoneSize() }
+        val codecId = mlSettings.resolveCodecId(decoderCaps.supportsHevc, streamH)
+        val manualBitrateKbps = mlSettings.resolveManualBitrateKbps()
+        sessionStartedMs = System.currentTimeMillis()
+        sessionRttSum = 0.0
+        sessionJitterSum = 0.0
+        sessionLossSum = 0.0
+        sessionFpsSum = 0.0
+        sessionSamples = 0
+        liveStreamW = streamW
+        liveStreamH = streamH
+        liveCodecLabel = when (codecId) {
+            2 -> "HEVC"
+            0 -> "JPEG"
+            else -> "H.264"
         }
+        statsPopupExpanded = mlSettings.showPerfStats
         videoDecoder.setTargetFrameRate(streamFps, displayRefreshHz)
-        videoDecoder.setVsyncPacingEnabled(vsyncPacerEnabled)
-        VoyagerBridge.nativeStartStream(handle, streamW, streamH, streamFps, true, phoneDisplay)
+        videoDecoder.setFramePacingMode(mlSettings.framePacing)
+        videoDecoder.setDisplayOptions(
+            mlSettings.allowRefreshRateDrop,
+            mlSettings.forceFullRange,
+            mlSettings.enableHdr,
+        )
+        VoyagerBridge.nativeStartStream(
+            handle,
+            streamW,
+            streamH,
+            streamFps,
+            codecId,
+            isPhone,
+            manualBitrateKbps,
+            mlSettings.forceFullRange,
+            mlSettings.enableHdr,
+        )
     }
 
     var launchId by remember { mutableStateOf<String?>(null) }
     fun closeGame() {
+        val wasInGame = view == ConsoleView.IN_GAME
+        val snapBeforeStop = videoDecoder.snapshotStats()
         launchId = null
         if (nativeLoaded && sessionHandle != 0L) VoyagerBridge.nativeStopStream(sessionHandle)
         videoDecoder.stopCodec()
         view = ConsoleView.MAIN
+        if (wasInGame && mlSettings.showPostStreamLatency && sessionStartedMs > 0L) {
+            val summary = videoDecoder.consumeSessionSummary()
+            val durationMs = summary?.durationMs ?: (System.currentTimeMillis() - sessionStartedMs).coerceAtLeast(1000L)
+            val samples = sessionSamples.coerceAtLeast(1)
+            val avgRtt = if (sessionSamples > 0) sessionRttSum / samples else liveRttExactMs
+            val avgJitter = if (sessionSamples > 0) sessionJitterSum / samples else liveJitterMs
+            val avgLoss = if (sessionSamples > 0) sessionLossSum / samples else maxOf(livePacketLossPct, liveFrameLossPct)
+            val avgFps = summary?.avgFps?.takeIf { it > 0.1 }
+                ?: if (sessionSamples > 0) sessionFpsSum / samples else liveAcceptedFps
+            val avgDecode = summary?.avgDecodeMs?.takeIf { it > 0.0 } ?: snapBeforeStop.decodeMs
+            val drops = summary?.droppedFrames ?: snapBeforeStop.droppedFrames
+            val resLabel = if (liveStreamW > 0 && liveStreamH > 0) "${liveStreamW}x${liveStreamH}" else "${negotiatedW}x${negotiatedH}"
+            postStreamReport = PostStreamLatencyReport(
+                title = activeGame?.title ?: "Windows Desktop",
+                resolution = resLabel,
+                codecLabel = liveCodecLabel,
+                connectionPath = connectionPath,
+                durationMs = durationMs,
+                avgFps = avgFps,
+                avgRttMs = avgRtt,
+                avgJitterMs = avgJitter,
+                avgDecodeMs = avgDecode,
+                avgPacketLossPct = avgLoss,
+                droppedFrames = drops,
+            )
+            sessionStartedMs = 0L
+        }
     }
     androidx.activity.compose.BackHandler(enabled = view == ConsoleView.IN_GAME || view == ConsoleView.SPLASH_LOADING) { closeGame() }
 
     fun launchSelectedGame(game: LibraryGameCard) {
+        recentIds.remove(game.id)
+        recentIds.add(0, game.id)
+        if (recentIds.size > 6) recentIds.removeAt(recentIds.lastIndex)
         launchId = game.id
         activeGame = game
         splashStatus = "Launching ${game.title}..."
         view = ConsoleView.SPLASH_LOADING
         if (nativeLoaded && sessionHandle != 0L) {
-            val (width,height) = if(phoneDisplay) phoneSize() else 0 to 0
-            VoyagerBridge.nativeLaunchGame(sessionHandle, game.id, selectedMode.code,width,height)
+            val (width, height) = if (mlSettings.isPhoneDisplayMode()) phoneSize() else 0 to 0
+            VoyagerBridge.nativeLaunchGame(sessionHandle, game.id, selectedMode.code, width, height)
         }
     }
 
@@ -448,7 +709,19 @@ private fun VoyagerCloudApp(
 
             override fun onVideoFrame(data: ByteArray, width: Int, height: Int, codecId: Int, isKeyframe: Boolean): Boolean {
                 val aspect = width.toFloat() / height.coerceAtLeast(1)
-                if (aspect != videoAspect) runOnUi { videoAspect = aspect }
+                val codecName = when (codecId) {
+                    2 -> "HEVC"
+                    0 -> "JPEG"
+                    else -> "H.264"
+                }
+                if (aspect != videoAspect || width != liveStreamW || height != liveStreamH || codecName != liveCodecLabel) {
+                    runOnUi {
+                        videoAspect = aspect
+                        liveStreamW = width
+                        liveStreamH = height
+                        liveCodecLabel = codecName
+                    }
+                }
                 return videoDecoder.submitFrame(data, width, height, codecId, isKeyframe)
             }
 
@@ -470,6 +743,37 @@ private fun VoyagerCloudApp(
             override fun onRttMs(rttMs: Int) {
                 runOnUi { liveRttMs = rttMs }
             }
+
+            override fun onStreamStatsJson(json: String) {
+                runOnUi {
+                    runCatching {
+                        val obj = JSONObject(json)
+                        val rtt = obj.optDouble("rtt_ms", liveRttMs.toDouble())
+                        val jitter = obj.optDouble("rtt_jitter_ms", 0.0)
+                        val pktLoss = obj.optDouble("packet_loss_pct", 0.0)
+                        val frmLoss = obj.optDouble("frame_loss_pct", 0.0)
+                        val fecRec = obj.optDouble("fec_recoveries_per_second", 0.0)
+                        val accFps = obj.optDouble("accepted_fps", liveFps.toDouble())
+                        liveRttExactMs = rtt
+                        liveJitterMs = jitter
+                        livePacketLossPct = pktLoss
+                        liveFrameLossPct = frmLoss
+                        liveFecRecPerSec = fecRec
+                        liveAcceptedFps = accFps
+                        if (sessionStartedMs > 0L) {
+                            sessionRttSum += rtt
+                            sessionJitterSum += jitter
+                            sessionLossSum += maxOf(pktLoss, frmLoss)
+                            sessionFpsSum += accFps
+                            sessionSamples += 1
+                        }
+                    }
+                }
+            }
+
+            override fun onGamepadRumble(lowFreq: Int, highFreq: Int) {
+                onGamepadRumble(lowFreq, highFreq)
+            }
         }
 
         val handle = VoyagerBridge.nativeStartSession(
@@ -477,7 +781,7 @@ private fun VoyagerCloudApp(
             decoderCaps.modelName,
             profileJson,
             720,
-            requestedFpsCap,
+            effectiveFpsCap,
             cb,
         )
         sessionHandle = handle
@@ -494,6 +798,23 @@ private fun VoyagerCloudApp(
         if (initialSavedTicket.isNotBlank() && nativeLoaded) {
             connectWithTicket(initialSavedTicket)
         }
+    }
+
+    LaunchedEffect(searchQuery, libraryTab) {
+        val q = searchQuery.trim()
+        if (q.length < 2) {
+            storeResults.clear()
+            storeLoading = false
+            return@LaunchedEffect
+        }
+        kotlinx.coroutines.delay(300)
+        storeLoading = true
+        val found = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            searchSteamStoreCatalog(q)
+        }
+        storeResults.clear()
+        storeResults.addAll(found)
+        storeLoading = false
     }
 
     val isOnline = connectionPath != "Offline"
@@ -517,589 +838,843 @@ private fun VoyagerCloudApp(
             }
 
             ConsoleView.MAIN -> {
-                Column(
+                val filteredGames = games.filter { g ->
+                    val srcOk = sourceFilter == "All" || g.tag.equals(sourceFilter, ignoreCase = true)
+                    val qOk = searchQuery.isBlank() || g.title.contains(searchQuery.trim(), ignoreCase = true)
+                    srcOk && qOk
+                }
+                val heroGame = activeGame ?: recentIds.firstOrNull()?.let { rid -> games.find { it.id == rid } } ?: filteredGames.firstOrNull() ?: games.firstOrNull()
+
+                BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxSize()
                         .statusBarsPadding()
                         .navigationBarsPadding(),
                 ) {
-                    // Clean Xbox Cloud-inspired top header bar (no profile/avatar clutter)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(surface)
-                            .padding(horizontal = 18.dp, vertical = 14.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "VOYAGER GC",
-                                color = Color.White,
-                                fontSize = 19.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                letterSpacing = 1.6.sp,
-                            )
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(8.dp)
-                                        .clip(CircleShape)
-                                        .background(if (isOnline) greenOk else accent),
-                                )
-                                Text(
-                                    text = hostStatus,
-                                    color = if (isOnline) Color(0xFFD1FAE5) else muted,
-                                    fontSize = 12.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
+                    val isWide = maxWidth >= 640.dp
+                    val gridColumns = if (isWide) 4 else 2
 
-                        if (!isOnline && ticketInput.isBlank()) {
-                            Box(
-                                modifier = Modifier
-                                    .background(accent, RoundedCornerShape(8.dp))
-                                    .clickable { view = ConsoleView.QR_SCANNER }
-                                    .padding(horizontal = 14.dp, vertical = 8.dp),
-                            ) {
-                                Text("Scan QR", color = accentInk, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                            }
-                        } else if (isOnline) {
-                            Box(
-                                modifier = Modifier
-                                    .background(surfaceElevated, RoundedCornerShape(8.dp))
-                                    .border(1.dp, border, RoundedCornerShape(8.dp))
-                                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                            ) {
-                                Text(
-                                    text = "${negotiatedFps}Hz",
-                                    color = accent,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                            }
-                        }
-                    }
-
-                    // Main tab content
-                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                        when (activeTab) {
-                            MainTab.HOME -> {
-                                if (ticketInput.isBlank() && games.isEmpty()) {
-                                    // First-run pairing screen
-                                    Column(
+                    val mainContent: @Composable (Modifier) -> Unit = { contentMod ->
+                        Box(modifier = contentMod.background(bg)) {
+                            // Dynamic full-bleed atmospheric game hero banner with smooth Crossfade
+                            if (heroGame != null && (activeTab == MainTab.HOME || activeTab == MainTab.LIBRARY)) {
+                                Crossfade(
+                                    targetState = heroGame,
+                                    animationSpec = tween(320),
+                                    label = "heroBannerCrossfade",
+                                ) { currentHero ->
+                                    Box(
                                         modifier = Modifier
-                                            .align(Alignment.Center)
-                                            .padding(24.dp)
                                             .fillMaxWidth()
-                                            .background(surface, RoundedCornerShape(16.dp))
-                                            .border(1.dp, border, RoundedCornerShape(16.dp))
-                                            .padding(24.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                                            .height(if (activeTab == MainTab.HOME) 250.dp else 185.dp),
                                     ) {
-                                        Text(
-                                            text = "Connect Your PC",
-                                            color = Color.White,
-                                            fontSize = 22.sp,
-                                            fontWeight = FontWeight.Bold,
+                                        GameArtwork(
+                                            title = currentHero.title,
+                                            appId = currentHero.appId,
+                                            local = localArt[currentHero.id],
+                                            isHero = true,
+                                            fallbackUrl = currentHero.fallbackImageUrl,
+                                            modifier = Modifier.fillMaxSize(),
                                         )
-                                        Text(
-                                            text = "Open Voyager GC on your Windows PC and scan the QR code once. After that, your phone auto-connects over Wi-Fi or mobile internet.",
-                                            color = muted,
-                                            fontSize = 13.sp,
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .background(
+                                                    Brush.verticalGradient(
+                                                        listOf(
+                                                            Color(0x55151619),
+                                                            Color(0xBB151619),
+                                                            bg,
+                                                        ),
+                                                    ),
+                                                ),
                                         )
-                                        Spacer(modifier = Modifier.height(4.dp))
-                                        Button(
-                                            onClick = { view = ConsoleView.QR_SCANNER },
-                                            modifier = Modifier.fillMaxWidth().height(48.dp),
-                                            colors = ButtonDefaults.buttonColors(
-                                                containerColor = accent,
-                                                contentColor = accentInk,
-                                            ),
-                                            shape = RoundedCornerShape(10.dp),
-                                        ) {
-                                            Text("Scan PC QR Code", fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                                        }
-                                        OutlinedButton(
-                                            onClick = { showPairDialog = true },
-                                            modifier = Modifier.fillMaxWidth().height(44.dp),
-                                            shape = RoundedCornerShape(10.dp),
-                                        ) {
-                                            Text("Paste Ticket URI", color = Color.White)
-                                        }
                                     }
-                                } else {
-                                    val filteredGames = games.filter {
-                                        searchQuery.isBlank() || it.title.contains(searchQuery.trim(), ignoreCase = true)
-                                    }
-                                    val featured = filteredGames.firstOrNull()
+                                }
+                            }
 
-                                    LazyVerticalGrid(
-                                        columns = GridCells.Fixed(2),
-                                        contentPadding = PaddingValues(16.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                                        modifier = Modifier.fillMaxSize(),
+                            Column(modifier = Modifier.fillMaxSize()) {
+                                // Clean Xbox-style top bar with custom user profile avatar on portrait
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    if (!isWide) {
+                                        val badgeColor = runCatching {
+                                            Color(android.graphics.Color.parseColor(profileColorHex))
+                                        }.getOrDefault(playGreen)
+                                        Box(
+                                            modifier = Modifier
+                                                .size(42.dp)
+                                                .clip(CircleShape)
+                                                .background(badgeColor)
+                                                .border(1.5.dp, Color.White.copy(alpha = 0.65f), CircleShape)
+                                                .clickable {
+                                                    draftProfileName = profileName
+                                                    showProfileDialog = true
+                                                },
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            val bmp = profileAvatarBitmap
+                                            if (bmp != null) {
+                                                androidx.compose.foundation.Image(
+                                                    bitmap = bmp.asImageBitmap(),
+                                                    contentDescription = "Profile",
+                                                    modifier = Modifier.fillMaxSize(),
+                                                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                                                )
+                                            } else {
+                                                Text(
+                                                    text = profileName.take(1).uppercase().ifBlank { "P" },
+                                                    color = Color.White,
+                                                    fontSize = 15.sp,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                )
+                                            }
+                                        }
+                                    }
+                                    OutlinedTextField(
+                                        value = searchQuery,
+                                        onValueChange = {
+                                            searchQuery = it
+                                            if (activeTab != MainTab.HOME && activeTab != MainTab.LIBRARY) {
+                                                activeTab = MainTab.LIBRARY
+                                            }
+                                        },
+                                        placeholder = { Text("Search for games...", color = muted, fontSize = 13.sp) },
+                                        singleLine = true,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 46.dp),
+                                        shape = RoundedCornerShape(999.dp),
+                                        colors = OutlinedTextFieldDefaults.colors(
+                                            focusedContainerColor = surface.copy(alpha = 0.9f),
+                                            unfocusedContainerColor = surface.copy(alpha = 0.85f),
+                                            focusedBorderColor = Color.White,
+                                            unfocusedBorderColor = border,
+                                            focusedTextColor = Color.White,
+                                            unfocusedTextColor = Color.White,
+                                        ),
+                                    )
+
+                                    Box(
+                                        modifier = Modifier
+                                            .height(44.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(surface.copy(alpha = 0.9f))
+                                            .border(1.dp, border, RoundedCornerShape(8.dp))
+                                            .clickable { showAddDialog = true }
+                                            .padding(horizontal = 12.dp),
+                                        contentAlignment = Alignment.Center,
                                     ) {
-                                        // Featured Hero Card (Xbox Cloud style)
-                                        if (featured != null) {
-                                            item(span = { GridItemSpan(2) }) {
-                                                Box(
+                                        Text("+ Add", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                    }
+
+                                    Box(
+                                        modifier = Modifier
+                                            .height(44.dp)
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(surface.copy(alpha = 0.9f))
+                                            .border(1.dp, border, RoundedCornerShape(999.dp))
+                                            .clickable { showPairDialog = true }
+                                            .padding(horizontal = 12.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(8.dp)
+                                                    .clip(CircleShape)
+                                                    .background(if (isOnline) accent else Color(0xFFEF4444)),
+                                            )
+                                            Text(
+                                                text = if (isOnline) "${effectiveFpsCap}Hz" else "Pair",
+                                                color = Color.White,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
+                                        }
+                                    }
+                                }
+
+                                // Tab body with smooth Xbox-style fade + slide transition
+                                AnimatedContent(
+                                    targetState = activeTab,
+                                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                                    transitionSpec = {
+                                        (fadeIn(tween(200)) + slideInVertically(tween(220)) { it / 18 }) togetherWith fadeOut(tween(140))
+                                    },
+                                    label = "tabTransition",
+                                ) { currentTab ->
+                                    Box(modifier = Modifier.fillMaxSize()) {
+                                        when (currentTab) {
+                                        MainTab.HOME -> {
+                                            if (ticketInput.isBlank() && games.isEmpty()) {
+                                                Column(
                                                     modifier = Modifier
+                                                        .align(Alignment.Center)
+                                                        .padding(20.dp)
                                                         .fillMaxWidth()
-                                                        .height(175.dp)
-                                                        .clip(RoundedCornerShape(16.dp))
-                                                        .background(
-                                                            Brush.linearGradient(
-                                                                listOf(Color(0xFF1E3A8A), Color(0xFF141E33), Color(0xFF081416)),
-                                                            ),
-                                                        )
-                                                        .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
-                                                        .clickable {
-                                                            activeGame = featured
-                                                            view = ConsoleView.GAME_DETAIL
-                                                        }
-                                                        .padding(20.dp),
+                                                        .clip(RoundedCornerShape(14.dp))
+                                                        .background(surface)
+                                                        .border(1.dp, border, RoundedCornerShape(14.dp))
+                                                        .padding(22.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(12.dp),
                                                 ) {
-                                                    GameCover(featured.appId,localArt[featured.id],Modifier.matchParentSize())
-                                                    Column(
-                                                        modifier = Modifier.align(Alignment.BottomStart).background(Color.Black.copy(alpha=.72f)).padding(10.dp),
-                                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                                    Text(
+                                                        text = "Connect Your PC",
+                                                        color = Color.White,
+                                                        fontSize = 20.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                    )
+                                                    Text(
+                                                        text = "Open the Windows host and scan the QR code once. Game banners and icons load automatically.",
+                                                        color = muted,
+                                                        fontSize = 13.sp,
+                                                    )
+                                                    Button(
+                                                        onClick = { view = ConsoleView.QR_SCANNER },
+                                                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                                                        colors = ButtonDefaults.buttonColors(
+                                                            containerColor = playGreen,
+                                                            contentColor = Color.White,
+                                                        ),
+                                                        shape = RoundedCornerShape(8.dp),
                                                     ) {
-                                                        Text(
-                                                            text = "READY TO PLAY • ${featured.tag.uppercase()}",
-                                                            color = accent,
-                                                            fontSize = 11.sp,
-                                                            fontWeight = FontWeight.Bold,
-                                                            letterSpacing = 1.sp,
-                                                        )
-                                                        Text(
-                                                            text = featured.title,
-                                                            color = Color.White,
-                                                            fontSize = 24.sp,
-                                                            fontWeight = FontWeight.ExtraBold,
-                                                            maxLines = 2,
-                                                            overflow = TextOverflow.Ellipsis,
-                                                        )
-                                                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                                            Box(
+                                                        Text("Scan PC QR Code", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                                    }
+                                                    OutlinedButton(
+                                                        onClick = { showPairDialog = true },
+                                                        modifier = Modifier.fillMaxWidth().height(46.dp),
+                                                        shape = RoundedCornerShape(8.dp),
+                                                    ) {
+                                                        Text("Paste Ticket URI", color = Color.White)
+                                                    }
+                                                }
+                                            } else {
+                                                LazyVerticalGrid(
+                                                    columns = GridCells.Fixed(gridColumns),
+                                                    contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = if (isWide) 92.dp else 72.dp, bottom = 18.dp),
+                                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                                    modifier = Modifier.fillMaxSize(),
+                                                ) {
+                                                    item(span = { GridItemSpan(gridColumns) }) {
+                                                        Row(
+                                                            modifier = Modifier.fillMaxWidth(),
+                                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                        ) {
+                                                            Text(
+                                                                text = "Jump back in",
+                                                                color = Color.White,
+                                                                fontSize = 19.sp,
+                                                                fontWeight = FontWeight.Bold,
+                                                            )
+                                                            Text(
+                                                                text = if (isOnline) "See all" else hostStatus,
+                                                                color = if (isOnline) Color(0xFFD7DBE5) else muted,
+                                                                fontSize = 12.sp,
+                                                                fontWeight = FontWeight.SemiBold,
                                                                 modifier = Modifier
-                                                                    .background(accent, RoundedCornerShape(8.dp))
-                                                                    .clickable { launchSelectedGame(featured) }
-                                                                    .padding(horizontal = 18.dp, vertical = 9.dp),
+                                                                    .clickable { activeTab = MainTab.LIBRARY }
+                                                                    .padding(horizontal = 6.dp, vertical = 8.dp),
+                                                            )
+                                                        }
+                                                    }
+
+                                                    if (filteredGames.isEmpty()) {
+                                                        item(span = { GridItemSpan(gridColumns) }) {
+                                                            Column(
+                                                                modifier = Modifier
+                                                                    .fillMaxWidth()
+                                                                    .clip(RoundedCornerShape(12.dp))
+                                                                    .background(surface)
+                                                                    .border(1.dp, border, RoundedCornerShape(12.dp))
+                                                                    .padding(18.dp),
+                                                                verticalArrangement = Arrangement.spacedBy(6.dp),
                                                             ) {
-                                                                Text("Play Now", color = accentInk, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                                                Text(
+                                                                    text = if (isOnline) "No games found" else "Connecting to PC...",
+                                                                    color = Color.White,
+                                                                    fontSize = 16.sp,
+                                                                    fontWeight = FontWeight.Bold,
+                                                                )
+                                                                Text(
+                                                                    text = if (isOnline) {
+                                                                        "Tap + Add or open the PC host to rescan Steam."
+                                                                    } else {
+                                                                        "Make sure the PC host is running on Wi-Fi or Tailscale."
+                                                                    },
+                                                                    color = muted,
+                                                                    fontSize = 13.sp,
+                                                                )
+                                                            }
+                                                        }
+                                                    } else {
+                                                        items(filteredGames.take(if (isWide) 8 else 6)) { game ->
+                                                            XboxGameTile(
+                                                                game = game,
+                                                                localBitmap = localArt[game.id],
+                                                                surface = surface,
+                                                                border = border,
+                                                                accent = accent,
+                                                                onClick = {
+                                                                    activeGame = game
+                                                                    view = ConsoleView.GAME_DETAIL
+                                                                },
+                                                            )
+                                                        }
+                                                    }
+
+                                                    // Quick Stream section (Desktop + Quality)
+                                                    item(span = { GridItemSpan(gridColumns) }) {
+                                                        Text(
+                                                            text = "Quick stream",
+                                                            color = Color.White,
+                                                            fontSize = 18.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            modifier = Modifier.padding(top = 12.dp, bottom = 2.dp),
+                                                        )
+                                                    }
+                                                    item(span = { GridItemSpan(if (isWide) 2 else gridColumns) }) {
+                                                        Row(
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .clip(RoundedCornerShape(10.dp))
+                                                                .background(surface)
+                                                                .border(1.dp, border, RoundedCornerShape(10.dp))
+                                                                .clickable { activeTab = MainTab.DESKTOP }
+                                                                .padding(14.dp),
+                                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                        ) {
+                                                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                                Text("Windows Desktop", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                                                                Text(
+                                                                    text = if (isOnline) "$connectionPath · ${effectiveFpsCap}fps" else "Waiting for PC host",
+                                                                    color = muted,
+                                                                    fontSize = 12.sp,
+                                                                )
+                                                            }
+                                                            Text("Open", color = accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                                        }
+                                                    }
+                                                    item(span = { GridItemSpan(if (isWide) 2 else gridColumns) }) {
+                                                        Row(
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .clip(RoundedCornerShape(10.dp))
+                                                                .background(surface)
+                                                                .border(1.dp, border, RoundedCornerShape(10.dp))
+                                                                .clickable { activeTab = MainTab.SETTINGS }
+                                                                .padding(14.dp),
+                                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                        ) {
+                                                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                                Text("Stream Quality", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                                                                Text(
+                                                                    text = "${mlSettings.framePacing.name} · ${selectedMode.label}",
+                                                                    color = muted,
+                                                                    fontSize = 12.sp,
+                                                                )
+                                                            }
+                                                            Text("Edit", color = accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        MainTab.LIBRARY -> {
+                                            LazyVerticalGrid(
+                                                columns = GridCells.Fixed(gridColumns),
+                                                contentPadding = PaddingValues(14.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                                modifier = Modifier.fillMaxSize(),
+                                            ) {
+                                                // Xbox underline tabs: My games / Steam Store
+                                                item(span = { GridItemSpan(gridColumns) }) {
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.spacedBy(22.dp),
+                                                    ) {
+                                                        listOf("my" to "My games", "full" to "Steam Store").forEach { (key, label) ->
+                                                            val sel = libraryTab == key
+                                                            Column(
+                                                                modifier = Modifier
+                                                                    .clickable { libraryTab = key }
+                                                                    .padding(vertical = 6.dp),
+                                                            ) {
+                                                                Text(
+                                                                    text = label,
+                                                                    color = if (sel) Color.White else muted,
+                                                                    fontSize = 14.sp,
+                                                                    fontWeight = FontWeight.Bold,
+                                                                )
+                                                                Spacer(modifier = Modifier.height(6.dp))
+                                                                Box(
+                                                                    modifier = Modifier
+                                                                        .width(72.dp)
+                                                                        .height(2.5.dp)
+                                                                        .background(if (sel) Color.White else Color.Transparent),
+                                                                )
                                                             }
                                                         }
                                                     }
                                                 }
+
+                                                if (libraryTab == "full") {
+                                                    item(span = { GridItemSpan(gridColumns) }) {
+                                                        val q = searchQuery.trim()
+                                                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                            Text(
+                                                                text = when {
+                                                                    storeLoading -> "Searching Steam Store..."
+                                                                    q.length >= 2 -> "Steam Store results for \"$q\" (${storeResults.size})"
+                                                                    else -> "Type a game name in the search bar (2+ chars) to browse Steam Store."
+                                                                },
+                                                                color = Color(0xFFC7CBD6),
+                                                                fontSize = 12.sp,
+                                                            )
+                                                            if (q.length >= 2) {
+                                                                OutlinedButton(
+                                                                    onClick = { openHizSearch(ctx, q) },
+                                                                    shape = RoundedCornerShape(8.dp),
+                                                                ) {
+                                                                    Text("Search \"$q\" on HizSearch", color = Color.White, fontSize = 12.sp)
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+
+                                                    items(storeResults) { item ->
+                                                        XboxGameTile(
+                                                            game = item,
+                                                            localBitmap = null,
+                                                            surface = surface,
+                                                            border = border,
+                                                            accent = accent,
+                                                            onClick = { downloadStoreGame = item },
+                                                        )
+                                                    }
+                                                } else {
+                                                    // Filter pills: All / Steam / Epic / EA / Manual
+                                                    item(span = { GridItemSpan(gridColumns) }) {
+                                                        Row(
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .horizontalScroll(rememberScrollState()),
+                                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                        ) {
+                                                            listOf("All", "Steam", "Epic", "Ea", "Manual").forEach { src ->
+                                                                val active = sourceFilter == src
+                                                                Box(
+                                                                    modifier = Modifier
+                                                                        .height(38.dp)
+                                                                        .clip(RoundedCornerShape(999.dp))
+                                                                        .background(if (active) Color(0xFFF5F6F8) else surface)
+                                                                        .border(1.dp, if (active) Color.White else border, RoundedCornerShape(999.dp))
+                                                                        .clickable { sourceFilter = src }
+                                                                        .padding(horizontal = 15.dp),
+                                                                    contentAlignment = Alignment.Center,
+                                                                ) {
+                                                                    Text(
+                                                                        text = if (src == "Ea") "EA" else src,
+                                                                        color = if (active) Color(0xFF151619) else Color(0xFFD7DBE5),
+                                                                        fontSize = 12.sp,
+                                                                        fontWeight = FontWeight.Bold,
+                                                                    )
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+
+                                                    item(span = { GridItemSpan(gridColumns) }) {
+                                                        Text(
+                                                            text = "Showing ${filteredGames.size} games",
+                                                            color = Color(0xFFC7CBD6),
+                                                            fontSize = 12.sp,
+                                                        )
+                                                    }
+
+                                                    if (filteredGames.isEmpty()) {
+                                                        item(span = { GridItemSpan(gridColumns) }) {
+                                                            val q = searchQuery.trim()
+                                                            Column(
+                                                                modifier = Modifier
+                                                                    .fillMaxWidth()
+                                                                    .clip(RoundedCornerShape(10.dp))
+                                                                    .background(surface)
+                                                                    .border(1.dp, border, RoundedCornerShape(10.dp))
+                                                                    .padding(16.dp),
+                                                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                                            ) {
+                                                                Text(
+                                                                    text = if (q.isNotEmpty()) "No installed games match \"$q\"." else "No games match this filter.",
+                                                                    color = muted,
+                                                                    fontSize = 13.sp,
+                                                                )
+                                                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                                    Button(
+                                                                        onClick = { libraryTab = "full" },
+                                                                        colors = ButtonDefaults.buttonColors(containerColor = playGreen, contentColor = Color.White),
+                                                                        shape = RoundedCornerShape(8.dp),
+                                                                    ) {
+                                                                        Text("Search Steam Store", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                                                    }
+                                                                    if (q.isNotEmpty()) {
+                                                                        OutlinedButton(
+                                                                            onClick = { openHizSearch(ctx, q) },
+                                                                            shape = RoundedCornerShape(8.dp),
+                                                                        ) {
+                                                                            Text("HizSearch", color = Color.White, fontSize = 12.sp)
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    } else {
+                                                        items(filteredGames) { game ->
+                                                            XboxGameTile(
+                                                                game = game,
+                                                                localBitmap = localArt[game.id],
+                                                                surface = surface,
+                                                                border = border,
+                                                                accent = accent,
+                                                                onClick = {
+                                                                    activeGame = game
+                                                                    view = ConsoleView.GAME_DETAIL
+                                                                },
+                                                            )
+                                                        }
+                                                    }
+                                                }
                                             }
                                         }
 
-                                        // Search bar
-                                        item(span = { GridItemSpan(2) }) {
-                                            OutlinedTextField(
-                                                value = searchQuery,
-                                                onValueChange = { searchQuery = it },
-                                                placeholder = { Text("Search your PC games...", color = muted, fontSize = 14.sp) },
-                                                singleLine = true,
-                                                modifier = Modifier.fillMaxWidth(),
-                                                shape = RoundedCornerShape(10.dp),
-                                            )
-                                        }
-
-                                        // Section header
-                                        item(span = { GridItemSpan(2) }) {
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                                verticalAlignment = Alignment.CenterVertically,
+                                        MainTab.DESKTOP -> {
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .padding(20.dp),
+                                                verticalArrangement = Arrangement.Center,
+                                                horizontalAlignment = Alignment.CenterHorizontally,
                                             ) {
-                                                Text(
-                                                    text = if (isOnline) "YOUR PC LIBRARY (${filteredGames.size})" else "CONNECTING TO PC...",
-                                                    color = muted,
-                                                    fontSize = 12.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    letterSpacing = 0.8.sp,
-                                                )
-                                                Text(
-                                                    text = "+ Add Game",
-                                                    color = accent,
-                                                    fontSize = 12.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    modifier = Modifier.clickable { showAddDialog = true },
-                                                )
-                                            }
-                                        }
-
-                                        if (filteredGames.isEmpty()) {
-                                            item(span = { GridItemSpan(2) }) {
                                                 Column(
                                                     modifier = Modifier
                                                         .fillMaxWidth()
-                                                        .background(surface, RoundedCornerShape(12.dp))
+                                                        .widthIn(max = 520.dp)
+                                                        .clip(RoundedCornerShape(12.dp))
+                                                        .background(surface)
                                                         .border(1.dp, border, RoundedCornerShape(12.dp))
-                                                        .padding(20.dp),
-                                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                                        .padding(22.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(12.dp),
                                                 ) {
-                                                    Text(
-                                                        text = if (isOnline) "No games found" else "Searching for your PC...",
-                                                        color = Color.White,
-                                                        fontSize = 16.sp,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                    )
+                                                    Text("Remote Desktop Stream", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                                                     Text(
                                                         text = if (isOnline) {
-                                                            "Tap + Add Game or open Voyager GC on PC to rescan Steam."
+                                                            "Connected to ${hostName.ifBlank { "PC" }} ($connectionPath) at ${negotiatedW}x${negotiatedH} · ${effectiveFpsCap}Hz."
                                                         } else {
-                                                            "Make sure Voyager GC is running on your PC. Auto-reconnect runs continuously over Wi-Fi and mobile data."
+                                                            "Waiting for PC connection. Once online, tap below to stream your Windows screen directly."
                                                         },
                                                         color = muted,
                                                         fontSize = 13.sp,
                                                     )
+                                                    Button(
+                                                        enabled = isOnline && sessionHandle != 0L,
+                                                        onClick = {
+                                                            activeGame = null
+                                                            view = ConsoleView.IN_GAME
+                                                            startStreamNow(sessionHandle)
+                                                        },
+                                                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                                                        colors = ButtonDefaults.buttonColors(
+                                                            containerColor = playGreen,
+                                                            contentColor = Color.White,
+                                                        ),
+                                                        shape = RoundedCornerShape(8.dp),
+                                                    ) {
+                                                        Text("Play Desktop", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                                    }
                                                 }
                                             }
-                                        } else {
-                                            items(filteredGames) { game ->
-                                                val initials = game.title
-                                                    .split(" ")
-                                                    .filter { it.isNotBlank() }
-                                                    .take(2)
-                                                    .joinToString("") { it.first().uppercase() }
-                                                    .ifEmpty { "VG" }
+                                        }
+
+                                        MainTab.SETTINGS -> {
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .verticalScroll(rememberScrollState())
+                                                    .padding(16.dp),
+                                                verticalArrangement = Arrangement.spacedBy(14.dp),
+                                            ) {
+                                                MoonlightSettingsSection(
+                                                    settings = mlSettings,
+                                                    onChange = { updateSettings(it) },
+                                                    onResetDefaults = {
+                                                        updateSettings(
+                                                            MoonlightSettingsState(
+                                                                fpsPreset = when {
+                                                                    panelHzInt >= 120 -> "120"
+                                                                    panelHzInt >= 90 -> "90"
+                                                                    else -> "60"
+                                                                },
+                                                                customFps = panelHzInt.coerceIn(30, 120).toString(),
+                                                                showOnScreenControls = !hasPhysicalGamepad,
+                                                            ),
+                                                        )
+                                                    },
+                                                    panelHz = panelHzInt,
+                                                    decoderCaps = decoderCaps,
+                                                    detectedGamepadCount = detectedGamepads.size,
+                                                    surface = surface,
+                                                    surfaceElevated = surfaceElevated,
+                                                    border = border,
+                                                    playGreen = playGreen,
+                                                    accent = accent,
+                                                    muted = muted,
+                                                )
 
                                                 Column(
                                                     modifier = Modifier
                                                         .fillMaxWidth()
-                                                        .aspectRatio(0.84f)
-                                                        .clip(RoundedCornerShape(14.dp))
+                                                        .clip(RoundedCornerShape(12.dp))
                                                         .background(surface)
-                                                        .border(1.dp, border, RoundedCornerShape(14.dp))
-                                                        .clickable {
-                                                            activeGame = game
-                                                            view = ConsoleView.GAME_DETAIL
-                                                        },
+                                                        .border(1.dp, border, RoundedCornerShape(12.dp))
+                                                        .padding(16.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(10.dp),
                                                 ) {
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .fillMaxWidth()
-                                                            .weight(1f)
-                                                            .background(
-                                                                Brush.verticalGradient(
-                                                                    listOf(surfaceElevated, Color(0xFF10151E)),
-                                                                ),
-                                                            ),
-                                                        contentAlignment = Alignment.Center,
+                                                    Text("Default Launch Mode", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                                                    MobileLaunchMode.entries.forEach { mode ->
+                                                        val active = selectedMode == mode
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .heightIn(min = 46.dp)
+                                                                .clip(RoundedCornerShape(8.dp))
+                                                                .background(if (active) playGreen.copy(alpha = 0.25f) else surfaceElevated)
+                                                                .border(1.dp, if (active) accent else border, RoundedCornerShape(8.dp))
+                                                                .clickable { selectedMode = mode }
+                                                                .padding(horizontal = 14.dp, vertical = 11.dp),
+                                                        ) {
+                                                            Text(mode.label, color = if (active) accent else Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                                        }
+                                                    }
+                                                }
+
+                                                Column(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .clip(RoundedCornerShape(12.dp))
+                                                        .background(surface)
+                                                        .border(1.dp, border, RoundedCornerShape(12.dp))
+                                                        .padding(16.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                                ) {
+                                                    Text("Paired PC Host", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                                                    Text(
+                                                        text = if (ticketInput.isNotBlank()) hostStatus else "No PC paired yet.",
+                                                        color = muted,
+                                                        fontSize = 12.sp,
+                                                    )
+                                                    Button(
+                                                        onClick = { view = ConsoleView.QR_SCANNER },
+                                                        modifier = Modifier.fillMaxWidth().height(46.dp),
+                                                        colors = ButtonDefaults.buttonColors(containerColor = playGreen, contentColor = Color.White),
+                                                        shape = RoundedCornerShape(8.dp),
                                                     ) {
-                                                        Text(
-                                                            text = initials,
-                                                            color = accent.copy(alpha = 0.85f),
-                                                            fontSize = 30.sp,
-                                                            fontWeight = FontWeight.ExtraBold,
-                                                        )
-                                                        GameCover(game.appId, localArt[game.id], Modifier.fillMaxSize())
+                                                        Text("Scan PC QR Code", fontWeight = FontWeight.Bold)
                                                     }
-                                                    Column(modifier = Modifier.padding(12.dp)) {
-                                                        Text(
-                                                            text = game.tag,
-                                                            color = accent,
-                                                            fontSize = 10.sp,
-                                                            fontWeight = FontWeight.Bold,
-                                                        )
-                                                        Spacer(modifier = Modifier.height(2.dp))
-                                                        Text(
-                                                            text = game.title,
-                                                            color = Color.White,
-                                                            fontSize = 14.sp,
-                                                            fontWeight = FontWeight.Bold,
-                                                            maxLines = 2,
-                                                            overflow = TextOverflow.Ellipsis,
-                                                        )
+                                                    OutlinedButton(
+                                                        onClick = { showPairDialog = true },
+                                                        modifier = Modifier.fillMaxWidth().height(46.dp),
+                                                        shape = RoundedCornerShape(8.dp),
+                                                    ) {
+                                                        Text("Paste Ticket URI / Forget PC", color = Color.White)
                                                     }
                                                 }
                                             }
                                         }
                                     }
-                                }
-                            }
-
-                            MainTab.DESKTOP -> {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .padding(20.dp),
-                                    verticalArrangement = Arrangement.Center,
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                ) {
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .background(surface, RoundedCornerShape(16.dp))
-                                            .border(1.dp, border, RoundedCornerShape(16.dp))
-                                            .padding(22.dp),
-                                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                                    ) {
-                                        Text("Remote Desktop Stream", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                                        Text(
-                                            text = if (isOnline) {
-                                                "Connected to ${hostName.ifBlank { "PC" }} ($connectionPath) at ${negotiatedW}x${negotiatedH} @ ${negotiatedFps}Hz."
-                                            } else {
-                                                "Waiting for PC connection. Once online, tap below to stream your PC screen directly."
-                                            },
-                                            color = muted,
-                                            fontSize = 13.sp,
-                                        )
-                                        Button(
-                                            enabled = isOnline && sessionHandle != 0L,
-                                            onClick = {
-                                                activeGame = null
-                                                view = ConsoleView.IN_GAME
-                                                startStreamNow(sessionHandle)
-                                            },
-                                            modifier = Modifier.fillMaxWidth().height(48.dp),
-                                            colors = ButtonDefaults.buttonColors(
-                                                containerColor = accent,
-                                                contentColor = accentInk,
-                                            ),
-                                            shape = RoundedCornerShape(10.dp),
-                                        ) {
-                                            Text("Start Desktop Stream", fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                                        }
-                                    }
-                                }
-                            }
-
-                            MainTab.SETTINGS -> {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .verticalScroll(rememberScrollState())
-                                        .padding(16.dp),
-                                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                                ) {
-                                    // Stream Quality & Frame Pacer
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .background(surface, RoundedCornerShape(14.dp))
-                                            .border(1.dp, border, RoundedCornerShape(14.dp))
-                                            .padding(16.dp),
-                                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                                    ) {
-                                        Text("Display & Frame Pacer", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                                        Text("Phone Panel: ${panelHzInt}Hz", color = muted, fontSize = 12.sp)
-
-                                        Text("Target FPS (Share Screen)", color = muted, fontSize = 12.sp)
-                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            listOf(30, 45, 60, 90, 120).forEach { cap ->
-                                                val active = requestedFpsCap == cap
-                                                Box(
-                                                    modifier = Modifier
-                                                        .background(
-                                                            if (active) accent.copy(alpha = 0.2f) else surfaceElevated,
-                                                            RoundedCornerShape(8.dp),
-                                                        )
-                                                        .border(1.dp, if (active) accent else border, RoundedCornerShape(8.dp))
-                                                        .clickable { requestedFpsCap = cap }
-                                                        .padding(horizontal = 11.dp, vertical = 8.dp),
-                                                ) {
-                                                    Text(
-                                                        text = "$cap",
-                                                        color = if (active) accent else Color.White,
-                                                        fontSize = 12.sp,
-                                                    )
-                                                }
-                                            }
-                                        }
-
-                                        Text("Stream resolution", color = muted, fontSize = 12.sp)
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Switch(checked = phoneDisplay, onCheckedChange = { phoneDisplay = it })
-                                            Text(" Match phone display", color = Color.White)
-                                        }
-                                        if (!phoneDisplay) {
-                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                OutlinedTextField(customW, {customW=it; if(requestedResHeight==-1) requestedResHeight=0}, label={Text("Width")}, singleLine=true, modifier=Modifier.weight(1f))
-                                                OutlinedTextField(customH, {customH=it; if(requestedResHeight==-1) requestedResHeight=0}, label={Text("Height")}, singleLine=true, modifier=Modifier.weight(1f))
-                                            }
-                                            val w = customW.toIntOrNull()
-                                            val h = customH.toIntOrNull()
-                                            TextButton(onClick={requestedResHeight=-1}, enabled=w!=null && h!=null && w in 320..3840 && h in 180..2160 && w%2==0 && h%2==0) {
-                                                Text(if(requestedResHeight==-1) "Custom size selected" else "Apply custom size")
-                                            }
-                                        }
-                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            listOf(0 to "Auto", 720 to "720p", 1080 to "1080p").forEach { (resH, label) ->
-                                                val active = requestedResHeight == resH
-                                                Box(
-                                                    modifier = Modifier
-                                                        .background(
-                                                            if (active) accent.copy(alpha = 0.2f) else surfaceElevated,
-                                                            RoundedCornerShape(8.dp),
-                                                        )
-                                                        .border(1.dp, if (active) accent else border, RoundedCornerShape(8.dp))
-                                                        .clickable { requestedResHeight = resH }
-                                                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                                                ) {
-                                                    Text(
-                                                        text = label,
-                                                        color = if (active) accent else Color.White,
-                                                        fontSize = 12.sp,
-                                                    )
-                                                }
-                                            }
-                                        }
-
-                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .background(
-                                                        if (vsyncPacerEnabled) accent.copy(alpha = 0.2f) else surfaceElevated,
-                                                        RoundedCornerShape(8.dp),
-                                                    )
-                                                    .border(1.dp, if (vsyncPacerEnabled) accent else border, RoundedCornerShape(8.dp))
-                                                    .clickable {
-                                                        vsyncPacerEnabled = true
-                                                        videoDecoder.setVsyncPacingEnabled(true)
-                                                    }
-                                                    .padding(10.dp),
-                                                contentAlignment = Alignment.Center,
-                                            ) {
-                                                Text("VSync Auto-Hz", color = if (vsyncPacerEnabled) accent else Color.White, fontSize = 12.sp)
-                                            }
-                                            Box(
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .background(
-                                                        if (!vsyncPacerEnabled) accent.copy(alpha = 0.2f) else surfaceElevated,
-                                                        RoundedCornerShape(8.dp),
-                                                    )
-                                                    .border(1.dp, if (!vsyncPacerEnabled) accent else border, RoundedCornerShape(8.dp))
-                                                    .clickable {
-                                                        vsyncPacerEnabled = false
-                                                        videoDecoder.setVsyncPacingEnabled(false)
-                                                    }
-                                                    .padding(10.dp),
-                                                contentAlignment = Alignment.Center,
-                                            ) {
-                                                Text("Raw Min Lag", color = if (!vsyncPacerEnabled) accent else Color.White, fontSize = 12.sp)
-                                            }
-                                        }
-
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            Text("On-Screen Touch Gamepad", color = Color.White, fontSize = 14.sp)
-                                            Switch(
-                                                checked = showTouchGamepad,
-                                                onCheckedChange = { showTouchGamepad = it },
-                                            )
-                                        }
-                                    }
-
-                                    // Launch Mode
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .background(surface, RoundedCornerShape(14.dp))
-                                            .border(1.dp, border, RoundedCornerShape(14.dp))
-                                            .padding(16.dp),
-                                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                                    ) {
-                                        Text("Default Launch Mode", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                                        MobileLaunchMode.entries.forEach { mode ->
-                                            val active = selectedMode == mode
-                                            Box(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .background(
-                                                        if (active) accent.copy(alpha = 0.18f) else surfaceElevated,
-                                                        RoundedCornerShape(8.dp),
-                                                    )
-                                                    .border(1.dp, if (active) accent else border, RoundedCornerShape(8.dp))
-                                                    .clickable { selectedMode = mode }
-                                                    .padding(horizontal = 14.dp, vertical = 11.dp),
-                                            ) {
-                                                Text(mode.label, color = if (active) accent else Color.White, fontSize = 13.sp)
-                                            }
-                                        }
-                                    }
-
-                                    // PC Pairing Management
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .background(surface, RoundedCornerShape(14.dp))
-                                            .border(1.dp, border, RoundedCornerShape(14.dp))
-                                            .padding(16.dp),
-                                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                                    ) {
-                                        Text("Paired PC Host", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                                        Text(
-                                            text = if (ticketInput.isNotBlank()) "Saved PC remembers your key for automatic Wi-Fi and internet reconnect." else "No PC paired yet.",
-                                            color = muted,
-                                            fontSize = 12.sp,
-                                        )
-                                        Button(
-                                            onClick = { view = ConsoleView.QR_SCANNER },
-                                            modifier = Modifier.fillMaxWidth(),
-                                            colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = accentInk),
-                                        ) {
-                                            Text("Scan PC QR Code", fontWeight = FontWeight.Bold)
-                                        }
-                                        OutlinedButton(
-                                            onClick = { showPairDialog = true },
-                                            modifier = Modifier.fillMaxWidth(),
-                                        ) {
-                                            Text("Paste Ticket URI / Forget PC", color = Color.White)
-                                        }
                                     }
                                 }
                             }
                         }
                     }
 
-                    // Clean 3-tab Bottom Bar (Home, Desktop, Settings)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(surface)
-                            .border(1.dp, border)
-                            .padding(vertical = 8.dp),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                    ) {
-                        MainTab.entries.forEach { tab ->
-                            val active = activeTab == tab
+                    if (isWide) {
+                        // Landscape / Tablet: Xbox-style Left Sidebar Rail with Custom Profile
+                        Row(modifier = Modifier.fillMaxSize()) {
                             Column(
                                 modifier = Modifier
-                                    .weight(1f)
-                                    .clickable { activeTab = tab }
-                                    .padding(vertical = 6.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
+                                    .width(216.dp)
+                                    .fillMaxHeight()
+                                    .background(sidebarBg)
+                                    .border(1.dp, border)
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                Box(
+                                val badgeColor = runCatching {
+                                    Color(android.graphics.Color.parseColor(profileColorHex))
+                                }.getOrDefault(playGreen)
+                                Row(
                                     modifier = Modifier
-                                        .width(24.dp)
-                                        .height(3.dp)
-                                        .clip(RoundedCornerShape(2.dp))
-                                        .background(if (active) accent else Color.Transparent),
-                                )
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            draftProfileName = profileName
+                                            showProfileDialog = true
+                                        }
+                                        .padding(horizontal = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Box(modifier = Modifier.size(34.dp)) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .clip(CircleShape)
+                                                .background(badgeColor),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            val bmp = profileAvatarBitmap
+                                            if (bmp != null) {
+                                                androidx.compose.foundation.Image(
+                                                    bitmap = bmp.asImageBitmap(),
+                                                    contentDescription = "Profile",
+                                                    modifier = Modifier.fillMaxSize(),
+                                                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                                                )
+                                            } else {
+                                                Text(
+                                                    text = profileName.take(1).uppercase().ifBlank { "P" },
+                                                    color = Color.White,
+                                                    fontSize = 13.sp,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                )
+                                            }
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.BottomEnd)
+                                                .size(10.dp)
+                                                .clip(CircleShape)
+                                                .background(if (isOnline) accent else Color(0xFFEF4444))
+                                                .border(1.5.dp, sidebarBg, CircleShape),
+                                        )
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = profileName.ifBlank { "Player" },
+                                            color = Color.White,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = if (isOnline) hostName.ifBlank { "PC Online" } else "Offline",
+                                            color = muted,
+                                            fontSize = 11.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+
                                 Spacer(modifier = Modifier.height(6.dp))
-                                Text(
-                                    text = tab.label,
-                                    color = if (active) accent else muted,
-                                    fontSize = 12.sp,
-                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                )
+                                MainTab.entries.forEach { tab ->
+                                    val active = activeTab == tab
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(44.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(if (active) surfaceElevated else Color.Transparent)
+                                            .clickable { activeTab = tab }
+                                            .padding(horizontal = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = tab.label,
+                                            color = if (active) Color.White else muted,
+                                            fontSize = 14.sp,
+                                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                        )
+                                    }
+                                }
+
+                                val sideRecents = recentIds.mapNotNull { id -> games.find { it.id == id } }.ifEmpty { games.take(3) }
+                                if (sideRecents.isNotEmpty()) {
+                                    Spacer(modifier = Modifier.height(10.dp))
+                                    Text("Recents", color = Color(0xFFD7DBE5), fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 8.dp))
+                                    sideRecents.take(3).forEach { rg ->
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(48.dp)
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(surface)
+                                                .clickable {
+                                                    activeGame = rg
+                                                    view = ConsoleView.GAME_DETAIL
+                                                }
+                                                .padding(6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Box(modifier = Modifier.size(34.dp).clip(RoundedCornerShape(6.dp)).background(surfaceElevated)) {
+                                                GameArtwork(rg.title, rg.appId, localArt[rg.id], isHero = false, modifier = Modifier.fillMaxSize())
+                                            }
+                                            Text(rg.title, color = Color.White, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    }
+                                }
+                            }
+                            mainContent(Modifier.weight(1f).fillMaxHeight())
+                        }
+                    } else {
+                        // Portrait: Adaptive Bottom Nav Bar (>= 48dp targets)
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            mainContent(Modifier.weight(1f).fillMaxWidth())
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(sidebarBg)
+                                    .border(1.dp, border)
+                                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.SpaceEvenly,
+                            ) {
+                                MainTab.entries.forEach { tab ->
+                                    val active = activeTab == tab
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(48.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(if (active) surfaceElevated else Color.Transparent)
+                                            .clickable { activeTab = tab },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = tab.label,
+                                            color = if (active) Color.White else muted,
+                                            fontSize = 12.sp,
+                                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -1112,86 +1687,150 @@ private fun VoyagerCloudApp(
                 if (game == null) {
                     view = ConsoleView.MAIN
                 } else {
-                    Column(
+                    Box(
                         modifier = Modifier
                             .fillMaxSize()
+                            .background(bg)
                             .statusBarsPadding()
-                            .navigationBarsPadding()
-                            .padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                            .navigationBarsPadding(),
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = "< Back",
-                                color = accent,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier
-                                    .clickable { view = ConsoleView.MAIN }
-                                    .padding(vertical = 6.dp, horizontal = 4.dp),
+                        // Full-bleed auto hero banner
+                        Box(modifier = Modifier.fillMaxWidth().height(270.dp)) {
+                            GameArtwork(
+                                title = game.title,
+                                appId = game.appId,
+                                local = localArt[game.id],
+                                isHero = true,
+                                modifier = Modifier.fillMaxSize(),
                             )
-                            Text(game.tag, color = muted, fontSize = 12.sp)
-                        }
-
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(200.dp)
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(
-                                    Brush.linearGradient(
-                                        listOf(Color(0xFF1E3A8A), Color(0xFF141E33), Color(0xFF081416)),
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(
+                                        Brush.verticalGradient(
+                                            listOf(Color(0x44151619), Color(0xBB151619), bg),
+                                        ),
                                     ),
-                                )
-                                .border(1.dp, border, RoundedCornerShape(16.dp))
-                                .padding(20.dp),
-                            contentAlignment = Alignment.BottomStart,
-                        ) {
-                            GameCover(game.appId, localArt[game.id], Modifier.matchParentSize())
-                            Column(Modifier.background(Color.Black.copy(alpha=.72f)).padding(10.dp),verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(game.title, color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold)
-                                Text(
-                                    text = "${negotiatedW}x${negotiatedH} • ${negotiatedFps}Hz • ${if (vsyncPacerEnabled) "VSync Pacer" else "Raw"}",
-                                    color = accent,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                            }
+                            )
                         }
 
-                        Text("Launch Mode", color = muted, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            MobileLaunchMode.entries.forEach { mode ->
-                                val active = selectedMode == mode
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(rememberScrollState())
+                                .padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(16.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
                                 Box(
                                     modifier = Modifier
-                                        .fillMaxWidth()
-                                        .background(
-                                            if (active) accent.copy(alpha = 0.18f) else surface,
-                                            RoundedCornerShape(10.dp),
-                                        )
-                                        .border(1.dp, if (active) accent else border, RoundedCornerShape(10.dp))
-                                        .clickable { selectedMode = mode }
-                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                        .height(44.dp)
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(Color(0x88151619))
+                                        .clickable { view = ConsoleView.MAIN }
+                                        .padding(horizontal = 14.dp),
+                                    contentAlignment = Alignment.Center,
                                 ) {
-                                    Text(mode.label, color = if (active) accent else Color.White, fontSize = 14.sp)
+                                    Text("< Back", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                                }
+                                Text(game.tag, color = Color(0xFFD7DBE5), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
+
+                            Spacer(modifier = Modifier.height(64.dp))
+
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = game.title,
+                                    color = Color.White,
+                                    fontSize = 28.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    lineHeight = 32.sp,
+                                )
+                                Text(
+                                    text = "${game.tag} · ${negotiatedW}x${negotiatedH} · ${effectiveFpsCap}fps · ${mlSettings.framePacing.name}",
+                                    color = Color(0xFFD7DBE5),
+                                    fontSize = 13.sp,
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Button(
+                                    onClick = { launchSelectedGame(game) },
+                                    modifier = Modifier.weight(1f).height(50.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = playGreen, contentColor = Color.White),
+                                    shape = RoundedCornerShape(8.dp),
+                                ) {
+                                    Text("Play", fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .height(50.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(surfaceElevated)
+                                        .border(1.dp, border, RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            activeTab = MainTab.SETTINGS
+                                            view = ConsoleView.MAIN
+                                        }
+                                        .padding(horizontal = 16.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text("Settings", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                                 }
                             }
-                        }
 
-                        Spacer(modifier = Modifier.weight(1f))
+                            // Game details panel
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(surface)
+                                    .border(1.dp, border, RoundedCornerShape(12.dp))
+                                    .padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Text("Launch Mode", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                MobileLaunchMode.entries.forEach { mode ->
+                                    val active = selectedMode == mode
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 46.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(if (active) playGreen.copy(alpha = 0.25f) else Color(0xFF181A1F))
+                                            .border(1.dp, if (active) accent else border, RoundedCornerShape(8.dp))
+                                            .clickable { selectedMode = mode }
+                                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    ) {
+                                        Text(mode.label, color = if (active) accent else Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+                            }
 
-                        Button(
-                            onClick = { launchSelectedGame(game) },
-                            modifier = Modifier.fillMaxWidth().height(52.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = accentInk),
-                            shape = RoundedCornerShape(12.dp),
-                        ) {
-                            Text("PLAY GAME", fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(surface)
+                                    .border(1.dp, border, RoundedCornerShape(12.dp))
+                                    .padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text("Playable on & Capabilities", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                Text(
+                                    text = "$connectionPath · Hardware H.264 · ViGEm Xbox 360 Controller",
+                                    color = muted,
+                                    fontSize = 12.sp,
+                                )
+                            }
                         }
                     }
                 }
@@ -1238,9 +1877,13 @@ private fun VoyagerCloudApp(
             }
 
             ConsoleView.IN_GAME -> {
-                Box(modifier = Modifier.fillMaxSize()) {
+                Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
                     AndroidView(
-                        modifier = if(phoneDisplay) Modifier.align(Alignment.Center).aspectRatio(videoAspect) else Modifier.fillMaxSize(),
+                        modifier = if (mlSettings.stretchToFullscreen) {
+                            Modifier.fillMaxSize()
+                        } else {
+                            Modifier.align(Alignment.Center).aspectRatio(videoAspect)
+                        },
                         factory = { ctx ->
                             SurfaceView(ctx).apply {
                                 holder.addCallback(object : SurfaceHolder.Callback {
@@ -1260,101 +1903,84 @@ private fun VoyagerCloudApp(
                         },
                     )
 
-                    if (showTouchGamepad) {
-                        VirtualGamepadOverlay(
-                            modifier = Modifier.fillMaxSize(),
-                            onGamepadState = onSendGamepad,
-                        )
-                    }
+                    VirtualGamepadOverlay(
+                        modifier = Modifier.fillMaxSize(),
+                        showOnScreenControls = mlSettings.showOnScreenControls,
+                        onlyL3R3 = mlSettings.onlyL3R3,
+                        showGuideButton = mlSettings.showGuideButton,
+                        enableHaptic = mlSettings.onScreenHaptic,
+                        swapFaceButtons = mlSettings.swapFaceButtons,
+                        deadzonePct = mlSettings.deadzonePct,
+                        touchscreenAsTrackpad = mlSettings.touchscreenAsTrackpad,
+                        remoteDesktopMouseMode = mlSettings.remoteDesktopMouseMode,
+                        onGamepadState = onSendOverlayGamepad,
+                        onMouseInput = { dx, dy, ax, ay, isAbs, btns, wy ->
+                            onSendMouse(dx, dy, ax, ay, isAbs, btns, wy, 0)
+                        },
+                    )
 
-                    if (showStatsHud) {
-                        val pacerLabel = if (vsyncPacerEnabled) "VSync ${negotiatedFps}Hz" else "Raw"
-                        val notePart = if (statusBannerNote.isNotBlank()) " | $statusBannerNote" else ""
-                        Text(
-                            text = "${activeGame?.title ?: "Desktop"} | $connectionPath | ${liveFps}/${requestedFpsCap}fps ($pacerLabel) | ${liveRttMs}ms | ${liveBitrateKbps} kbps | FEC $liveFecPct%$notePart",
-                            color = Color.White,
-                            fontSize = 11.sp,
-                            modifier = Modifier
-                                .align(Alignment.TopStart)
-                                .padding(10.dp)
-                                .background(Color(0xCC0D1014), RoundedCornerShape(6.dp))
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                        )
-
-                        Row(
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(10.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .background(Color(0xCC0D1014), RoundedCornerShape(6.dp))
-                                    .border(1.dp, accent, RoundedCornerShape(6.dp))
-                                    .clickable { showStatsHud = false }
-                                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                            ) {
-                                Text(
-                                    text = "Hide HUD",
-                                    color = accent,
-                                    fontSize = 11.sp,
-                                )
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .background(Color(0xCC0D1014), RoundedCornerShape(6.dp))
-                                    .border(1.dp, if (vsyncPacerEnabled) accent else border, RoundedCornerShape(6.dp))
-                                    .clickable {
-                                        vsyncPacerEnabled = !vsyncPacerEnabled
-                                        videoDecoder.setVsyncPacingEnabled(vsyncPacerEnabled)
-                                    }
-                                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                            ) {
-                                Text(
-                                    text = if (vsyncPacerEnabled) "VSync" else "Raw",
-                                    color = if (vsyncPacerEnabled) accent else Color.White,
-                                    fontSize = 11.sp,
-                                )
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .background(Color(0xCC0D1014), RoundedCornerShape(6.dp))
-                                    .border(1.dp, if (showTouchGamepad) accent else border, RoundedCornerShape(6.dp))
-                                    .clickable { showTouchGamepad = !showTouchGamepad }
-                                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                            ) {
-                                Text(
-                                    text = if (showTouchGamepad) "Touch: ON" else "Touch: OFF",
-                                    color = if (showTouchGamepad) accent else Color.White,
-                                    fontSize = 11.sp,
-                                )
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .background(Color(0xCC991B1B), RoundedCornerShape(6.dp))
-                                    .border(1.dp, Color(0xFFEF4444), RoundedCornerShape(6.dp))
-                                    .clickable {
-                                        closeGame()
-                                    }
-                                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                            ) {
-                                Text(text = "Exit", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    } else {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(8.dp)
-                                .background(Color(0x330D1014), RoundedCornerShape(6.dp))
-                                .clickable { showStatsHud = true }
-                                .padding(horizontal = 8.dp, vertical = 4.dp),
-                        ) {
-                            Text(text = "•••", color = Color(0x66FFFFFF), fontSize = 11.sp)
-                        }
+                    val pacerLabel = when (mlSettings.framePacing) {
+                        FramePacingMode.MIN_LATENCY -> "Raw"
+                        FramePacingMode.BALANCED -> "Balanced"
+                        FramePacingMode.PREFER_SMOOTHNESS_VSYNC -> "VSync"
+                        FramePacingMode.CAP_TO_FPS -> "CapFPS"
                     }
+                    TopRightStatsPopup(
+                        expanded = statsPopupExpanded,
+                        telemetry = LiveStreamTelemetry(
+                            width = if (liveStreamW > 0) liveStreamW else negotiatedW,
+                            height = if (liveStreamH > 0) liveStreamH else negotiatedH,
+                            codecLabel = liveCodecLabel,
+                            acceptedFps = if (liveAcceptedFps > 0.0) liveAcceptedFps else liveFps.toDouble(),
+                            targetFps = effectiveFpsCap,
+                            rttMs = if (liveRttExactMs > 0.0) liveRttExactMs else liveRttMs.toDouble(),
+                            jitterMs = liveJitterMs,
+                            decodeMs = liveDecodeMs,
+                            queuedFrames = liveQueuedFrames,
+                            droppedFrames = liveDroppedFrames,
+                            packetLossPct = livePacketLossPct,
+                            frameLossPct = liveFrameLossPct,
+                            fecRecoveriesPerSec = liveFecRecPerSec,
+                            bitrateKbps = if (mlSettings.autoBitrate) liveBitrateKbps else mlSettings.resolveManualBitrateKbps(),
+                            fecPct = liveFecPct,
+                            connectionPath = connectionPath,
+                            pacerLabel = pacerLabel,
+                            fullRange = mlSettings.forceFullRange,
+                            hdr = mlSettings.enableHdr,
+                        ),
+                        warningNote = if (!mlSettings.disableWarnings) statusBannerNote else "",
+                        touchControlsOn = mlSettings.showOnScreenControls,
+                        accent = accent,
+                        border = border,
+                        onToggleExpanded = { statsPopupExpanded = !statsPopupExpanded },
+                        onCyclePacer = {
+                            val nextMode = when (mlSettings.framePacing) {
+                                FramePacingMode.MIN_LATENCY -> FramePacingMode.BALANCED
+                                FramePacingMode.BALANCED -> FramePacingMode.PREFER_SMOOTHNESS_VSYNC
+                                FramePacingMode.PREFER_SMOOTHNESS_VSYNC -> FramePacingMode.CAP_TO_FPS
+                                FramePacingMode.CAP_TO_FPS -> FramePacingMode.MIN_LATENCY
+                            }
+                            updateSettings(mlSettings.copy(framePacing = nextMode))
+                        },
+                        onToggleTouch = {
+                            updateSettings(mlSettings.copy(showOnScreenControls = !mlSettings.showOnScreenControls))
+                        },
+                        onExitStream = { closeGame() },
+                        modifier = Modifier.align(Alignment.TopEnd),
+                    )
                 }
             }
+        }
+
+        postStreamReport?.let { report ->
+            PostStreamLatencyDialog(
+                report = report,
+                playGreen = playGreen,
+                accent = accent,
+                surface = surface,
+                border = border,
+                onDismiss = { postStreamReport = null },
+            )
         }
 
         if (showPairDialog) {
@@ -1464,26 +2090,367 @@ private fun VoyagerCloudApp(
                 },
             )
         }
+
+        if (showProfileDialog) {
+            val paletteChoices = listOf("#0E7C5A", "#2563EB", "#7C3AED", "#DC2626", "#D97706", "#374151")
+            AlertDialog(
+                onDismissRequest = { showProfileDialog = false },
+                title = { Text("Custom Profile") },
+                text = {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        val badgeColor = runCatching {
+                            Color(android.graphics.Color.parseColor(profileColorHex))
+                        }.getOrDefault(playGreen)
+                        Box(
+                            modifier = Modifier
+                                .size(76.dp)
+                                .clip(CircleShape)
+                                .background(badgeColor)
+                                .border(2.dp, Color.White.copy(alpha = 0.7f), CircleShape)
+                                .clickable { avatarPicker.launch("image/*") },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            val bmp = profileAvatarBitmap
+                            if (bmp != null) {
+                                androidx.compose.foundation.Image(
+                                    bitmap = bmp.asImageBitmap(),
+                                    contentDescription = "Profile photo",
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                                )
+                            } else {
+                                Text(
+                                    text = draftProfileName.take(1).uppercase().ifBlank { "P" },
+                                    color = Color.White,
+                                    fontSize = 28.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                )
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = { avatarPicker.launch("image/*") }) {
+                                Text("Choose Photo")
+                            }
+                            if (profileAvatarBitmap != null) {
+                                TextButton(onClick = {
+                                    runCatching { java.io.File(ctx.filesDir, "profile_avatar.jpg").delete() }
+                                    profileAvatarBitmap = null
+                                }) {
+                                    Text("Remove", color = Color(0xFFEF4444))
+                                }
+                            }
+                        }
+                        OutlinedTextField(
+                            value = draftProfileName,
+                            onValueChange = { draftProfileName = it.take(24) },
+                            label = { Text("Display Name") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            paletteChoices.forEach { hex ->
+                                val c = Color(android.graphics.Color.parseColor(hex))
+                                Box(
+                                    modifier = Modifier
+                                        .size(32.dp)
+                                        .clip(CircleShape)
+                                        .background(c)
+                                        .border(
+                                            width = if (profileColorHex == hex) 2.5.dp else 1.dp,
+                                            color = if (profileColorHex == hex) Color.White else Color.Transparent,
+                                            shape = CircleShape,
+                                        )
+                                        .clickable { profileColorHex = hex },
+                                )
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            val cleaned = draftProfileName.trim().ifBlank { "Player" }
+                            profileName = cleaned
+                            profilePrefs.edit()
+                                .putString("profile_name", cleaned)
+                                .putString("profile_color", profileColorHex)
+                                .apply()
+                            showProfileDialog = false
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = playGreen, contentColor = Color.White),
+                    ) {
+                        Text("Save")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showProfileDialog = false }) {
+                        Text("Cancel")
+                    }
+                },
+            )
+        }
+
+        downloadStoreGame?.let { storeGame ->
+            AlertDialog(
+                onDismissRequest = { downloadStoreGame = null },
+                title = { Text(storeGame.title) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(140.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(surface),
+                        ) {
+                            GameArtwork(
+                                title = storeGame.title,
+                                appId = storeGame.appId,
+                                local = null,
+                                isHero = true,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                        Text(
+                            text = "Choose how you want to download or search this game:",
+                            color = muted,
+                            fontSize = 13.sp,
+                        )
+                        Button(
+                            onClick = {
+                                if (nativeLoaded && sessionHandle != 0L && storeGame.appId.isNotBlank()) {
+                                    VoyagerBridge.nativeInstallSteamGame(sessionHandle, storeGame.appId)
+                                }
+                                downloadStoreGame = null
+                            },
+                            enabled = isOnline && sessionHandle != 0L && storeGame.appId.isNotBlank(),
+                            modifier = Modifier.fillMaxWidth().height(46.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = playGreen, contentColor = Color.White),
+                            shape = RoundedCornerShape(8.dp),
+                        ) {
+                            Text("Install on PC (Steam)", fontWeight = FontWeight.Bold)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                openHizSearch(ctx, storeGame.title)
+                                downloadStoreGame = null
+                            },
+                            modifier = Modifier.fillMaxWidth().height(46.dp),
+                            shape = RoundedCornerShape(8.dp),
+                        ) {
+                            Text("Search on HizSearch")
+                        }
+                    }
+                },
+                confirmButton = {},
+                dismissButton = {
+                    TextButton(onClick = { downloadStoreGame = null }) {
+                        Text("Close")
+                    }
+                },
+            )
+        }
     }
 }
 
-private val covers = android.util.LruCache<String, android.graphics.Bitmap>(12)
 @Composable
-private fun GameCover(appId: String, local: android.graphics.Bitmap?, modifier: Modifier) {
-    if(local != null) {
-        androidx.compose.foundation.Image(local.asImageBitmap(),null,modifier,contentScale=androidx.compose.ui.layout.ContentScale.Crop)
-        return
-    }
-    if (!appId.matches(Regex("[0-9]+"))) return
-    val bitmap by produceState<android.graphics.Bitmap?>(covers.get(appId), appId) {
-        value = covers.get(appId) ?: kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            runCatching {
-                val c = java.net.URL("https://cdn.akamai.steamstatic.com/steam/apps/$appId/header.jpg").openConnection()
-                c.connectTimeout=3000
-                c.readTimeout=4000
-                c.getInputStream().use {android.graphics.BitmapFactory.decodeStream(it)}?.also {covers.put(appId,it)}
-            }.getOrNull()
+private fun XboxGameTile(
+    game: LibraryGameCard,
+    localBitmap: android.graphics.Bitmap?,
+    surface: Color,
+    border: Color,
+    accent: Color,
+    onClick: () -> Unit,
+) {
+    val _unusedAccent = accent
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .aspectRatio(1f)
+            .clip(RoundedCornerShape(10.dp))
+            .background(
+                Brush.linearGradient(
+                    listOf(Color(0xFF21252E), surface, Color(0xFF17191F)),
+                ),
+            )
+            .border(1.dp, border, RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick),
+    ) {
+        GameArtwork(
+            title = game.title,
+            appId = game.appId,
+            local = localBitmap,
+            isHero = false,
+            fallbackUrl = game.fallbackImageUrl,
+            modifier = Modifier.fillMaxSize(),
+        )
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .height(68.dp)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color.Transparent, Color(0xD9000000)),
+                    ),
+                ),
+        )
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Text(
+                text = game.title,
+                color = Color.White,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(14.dp)
+                        .clip(CircleShape)
+                        .background(Color.White),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("✓", color = Color(0xFF151619), fontSize = 9.sp, fontWeight = FontWeight.ExtraBold)
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(Color(0x88000000))
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                ) {
+                    Text(game.tag, color = Color(0xFFE2E5ED), fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
         }
     }
-    bitmap?.let { androidx.compose.foundation.Image(it.asImageBitmap(), null, modifier, contentScale=androidx.compose.ui.layout.ContentScale.Crop) }
+}
+
+private fun openHizSearch(context: Context, query: String) {
+    val q = java.net.URLEncoder.encode(query.trim(), "UTF-8").replace("+", "%20")
+    val intent = android.content.Intent(
+        android.content.Intent.ACTION_VIEW,
+        android.net.Uri.parse("https://hizsearch.pages.dev/?q=$q"),
+    )
+    runCatching { context.startActivity(intent) }
+}
+
+private fun searchSteamStoreCatalog(query: String): List<LibraryGameCard> = runCatching {
+    val q = java.net.URLEncoder.encode(query.trim(), "UTF-8")
+    val c = java.net.URL("https://store.steampowered.com/api/storesearch/?term=$q&l=english&cc=US").openConnection()
+    c.connectTimeout = 4000
+    c.readTimeout = 5000
+    val body = c.getInputStream().bufferedReader().use { it.readText() }
+    val items = JSONObject(body).optJSONArray("items") ?: return@runCatching emptyList()
+    buildList {
+        for (i in 0 until minOf(items.length(), 15)) {
+            val obj = items.getJSONObject(i)
+            val appId = obj.optInt("id", 0)
+            val name = obj.optString("name")
+            val tinyImg = obj.optString("tiny_image", "")
+            if (appId > 0 && name.isNotBlank()) {
+                add(
+                    LibraryGameCard(
+                        id = "store-$appId",
+                        title = name,
+                        tag = "Download",
+                        launchTarget = "steam://install/$appId",
+                        appId = appId.toString(),
+                        fallbackImageUrl = tinyImg,
+                    ),
+                )
+            }
+        }
+    }
+}.getOrDefault(emptyList())
+
+private val artworkCache = android.util.LruCache<String, android.graphics.Bitmap>(36)
+private val steamLookupCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+private fun fetchBitmapUrl(url: String): android.graphics.Bitmap? = runCatching {
+    val c = java.net.URL(url).openConnection()
+    c.connectTimeout = 3000
+    c.readTimeout = 4000
+    c.getInputStream().use { android.graphics.BitmapFactory.decodeStream(it) }
+}.getOrNull()
+
+private fun lookupSteamAppIdByTitle(title: String): String {
+    val clean = title.trim()
+    if (clean.length < 2) return ""
+    steamLookupCache[clean.lowercase()]?.let { return it }
+    val found = runCatching {
+        val q = java.net.URLEncoder.encode(clean, "UTF-8")
+        val c = java.net.URL("https://store.steampowered.com/api/storesearch/?term=$q&l=english&cc=US").openConnection()
+        c.connectTimeout = 3000
+        c.readTimeout = 4000
+        val body = c.getInputStream().bufferedReader().use { it.readText() }
+        val items = JSONObject(body).optJSONArray("items")
+        if (items != null && items.length() > 0) items.getJSONObject(0).optInt("id", 0).takeIf { it > 0 }?.toString() ?: "" else ""
+    }.getOrDefault("")
+    steamLookupCache[clean.lowercase()] = found
+    return found
+}
+
+@Composable
+private fun GameArtwork(
+    title: String,
+    appId: String,
+    local: android.graphics.Bitmap?,
+    isHero: Boolean,
+    modifier: Modifier,
+    fallbackUrl: String = "",
+) {
+    val cacheKey = "${if (isHero) "hero" else "cover"}:${appId.ifBlank { title.lowercase() }}"
+    val bitmap by produceState<android.graphics.Bitmap?>(artworkCache.get(cacheKey), cacheKey, local) {
+        val cached = artworkCache.get(cacheKey)
+        if (cached != null) {
+            value = cached
+            return@produceState
+        }
+        val resolved = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val id = if (appId.matches(Regex("[0-9]+"))) appId else lookupSteamAppIdByTitle(title)
+            val candidates = buildList {
+                if (id.isNotEmpty()) {
+                    if (isHero) {
+                        add("https://cdn.akamai.steamstatic.com/steam/apps/$id/library_hero.jpg")
+                        add("https://cdn.akamai.steamstatic.com/steam/apps/$id/header.jpg")
+                    } else {
+                        add("https://cdn.akamai.steamstatic.com/steam/apps/$id/library_600x900_2x.jpg")
+                        add("https://cdn.akamai.steamstatic.com/steam/apps/$id/header.jpg")
+                    }
+                }
+                if (fallbackUrl.isNotBlank()) add(fallbackUrl)
+            }
+            var bmp: android.graphics.Bitmap? = null
+            for (u in candidates) {
+                bmp = fetchBitmapUrl(u)
+                if (bmp != null) break
+            }
+            bmp?.also { artworkCache.put(cacheKey, it) }
+        }
+        value = resolved ?: local
+    }
+    val displayBmp = bitmap ?: local
+    displayBmp?.let {
+        androidx.compose.foundation.Image(
+            bitmap = it.asImageBitmap(),
+            contentDescription = null,
+            modifier = modifier,
+            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+        )
+    }
 }

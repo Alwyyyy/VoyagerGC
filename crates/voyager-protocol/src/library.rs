@@ -5,6 +5,7 @@ use uuid::Uuid;
 pub enum GameSource {
     Steam,
     Epic,
+    Ea,
     Manual,
     System,
 }

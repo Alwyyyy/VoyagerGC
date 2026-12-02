@@ -6,19 +6,39 @@ use voyager_protocol::library::{GameEntry, LaunchMode};
 use voyager_protocol::pairing::PairingTicket;
 use voyager_protocol::DEFAULT_UDP_PORT;
 
+fn default_audio_channels() -> u8 {
+    2
+}
+
+fn default_preferred_codec() -> String {
+    "auto".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HostStreamSettings {
     pub default_fps: u32,
     pub max_bitrate_kbps: u32,
     pub default_mode: LaunchMode,
+    #[serde(default = "default_audio_channels")]
+    pub audio_channels: u8,
+    #[serde(default = "default_preferred_codec")]
+    pub preferred_codec: String,
+    #[serde(default)]
+    pub force_full_range: bool,
+    #[serde(default)]
+    pub enable_hdr: bool,
 }
 
 impl Default for HostStreamSettings {
     fn default() -> Self {
         Self {
             default_fps: 60,
-            max_bitrate_kbps: 15_000,
+            max_bitrate_kbps: 20_000,
             default_mode: LaunchMode::PrivateMonitorOff,
+            audio_channels: 2,
+            preferred_codec: default_preferred_codec(),
+            force_full_range: false,
+            enable_hdr: false,
         }
     }
 }

@@ -82,7 +82,7 @@ async fn main() -> Result<()> {
 }
 
 fn build_combined_library(custom_games: &[GameEntry]) -> Vec<GameEntry> {
-    let mut games = scanner::scan_steam_library();
+    let mut games = scanner::scan_all_libraries();
     games.extend(custom_games.iter().cloned());
     games
 }
@@ -309,12 +309,19 @@ async fn run_host(
         res = async move {
             let mut owned: Option<launcher::SessionGame> = None;
             let mut phone_display = None;
+            let mut manual_stream_bitrate = None;
             let mut owner = String::new();
+            let mut mouse = input::MouseBridge::default();
+            let mut mouse_peer = None;
             let mut last_seen = std::time::Instant::now();
             let mut watchdog = tokio::time::interval(Duration::from_secs(1));
             loop {
                 let (packet, target) = tokio::select! {
                     _ = watchdog.tick() => {
+                        if mouse_peer.is_some() && (!state_loop.stream_active.load(Ordering::SeqCst)
+                            || last_seen.elapsed() >= Duration::from_secs(4)) {
+                            mouse.reset();
+                        }
                         if (owned.is_some() || phone_display.is_some()) && last_seen.elapsed() >= Duration::from_secs(180) {
                             drop(owned.take());
                             phone_display.take();
@@ -371,12 +378,12 @@ async fn run_host(
                         launch_display=Some((width.clamp(320,3840)&!1,height.clamp(180,2160)&!1));
                         Packet::LaunchGame{game_id,mode}
                     }
-                    Packet::PhoneStream {width,height,fps,codec} => {
+                    Packet::PhoneStream {width,height,fps,codec,manual_bitrate_kbps,full_range,hdr} => {
                         owner = peer_label.clone();
                         last_seen = std::time::Instant::now();
                         let (width,height) = phone_display.get_or_insert_with(display::PhoneDisplay::default)
                             .apply(width.clamp(320,3840)&!1,height.clamp(180,2160)&!1);
-                        Packet::StartStream {width,height,fps,codec,max_frames:0}
+                        Packet::StartStream {width,height,fps,codec,max_frames:0,manual_bitrate_kbps,full_range,hdr}
                     }
                     packet @ Packet::StartStream {..} => {phone_display.take(); packet}
                     packet => packet,
@@ -569,9 +576,22 @@ async fn run_host(
                         fps,
                         max_frames,
                         codec,
+                        manual_bitrate_kbps,
+                        full_range,
+                        hdr,
                     } => {
-                        if owned.is_some() { owner = peer_label.clone(); last_seen = std::time::Instant::now(); }
-                        let effective_fps = if target.is_relay() { fps.min(30) } else { fps };
+                        if mouse_peer.as_ref() != Some(&peer_label) || !state_loop.stream_active.load(Ordering::SeqCst) {
+                            mouse.reset();
+                        }
+                        mouse_peer = Some(peer_label.clone());
+                        owner = peer_label.clone();
+                        last_seen = std::time::Instant::now();
+                        let effective_fps = fps.clamp(15, 240);
+                        manual_stream_bitrate = manual_bitrate_kbps.map(|kbps| kbps.clamp(500, 100_000));
+                        let manual_bitrate = manual_stream_bitrate;
+                        if hdr {
+                            info!("HDR requested; streaming in SDR because capture supplies 8-bit SDR frames");
+                        }
                         let gen = state_loop
                             .stream_generation
                             .fetch_add(1, Ordering::SeqCst)
@@ -623,11 +643,17 @@ async fn run_host(
                                 effective_fps,
                                 max_frames,
                                 codec,
+                                manual_bitrate,
+                                full_range,
                             );
                         });
                     }
                     Packet::StopStream => {
                         if owned.is_some() && owner != peer_label { continue; }
+                        if mouse_peer.as_ref() == Some(&peer_label) {
+                            mouse.reset();
+                            mouse_peer = None;
+                        }
                         drop(owned.take());
                             phone_display.take();
                         state_loop.active_guard.lock().await.take();
@@ -641,6 +667,10 @@ async fn run_host(
                     }
                     Packet::StopSession => {
                         if owned.is_some() && owner != peer_label { continue; }
+                        if mouse_peer.as_ref() == Some(&peer_label) {
+                            mouse.reset();
+                            mouse_peer = None;
+                        }
                         phone_display.take();
                         info!("StopSession received from {}", peer_label);
                         state_loop.stream_active.store(false, Ordering::SeqCst);
@@ -655,6 +685,11 @@ async fn run_host(
                         let _ = target
                             .send_packet(&ep_loop, &Packet::SessionStateUpdate(SessionState::Stopped))
                             .await;
+                    }
+                    Packet::MouseInput { seq, state } => {
+                        if mouse_peer.as_ref() == Some(&peer_label) && state_loop.stream_active.load(Ordering::SeqCst) {
+                            mouse.apply(seq, state);
+                        }
                     }
                     Packet::GamepadInput { seq, state: gp_state } => {
                         state_loop.gamepad.lock().await.apply_input(seq, gp_state);
@@ -674,9 +709,21 @@ async fn run_host(
                     Packet::RequestKeyframe => {
                         state_loop.idr_requested.store(true, Ordering::SeqCst);
                     }
+                    Packet::InstallSteamGame { app_id } => {
+                        let ok = scanner::trigger_steam_install(&app_id);
+                        info!("Steam install requested from {peer_label} for app_id={app_id} (ok={ok})");
+                        state_loop
+                            .push_event("INFO", format!("Triggered Steam install for App {app_id}"))
+                            .await;
+                    }
                     Packet::TelemetryFeedback(sample) => {
                         let rtt = sample.rtt_ms;
-                        let decision = state_loop.abr.lock().await.update(sample);
+                        let mut decision = state_loop.abr.lock().await.update(sample);
+                        if state_loop.stream_active.load(Ordering::SeqCst) {
+                            if let Some(kbps) = manual_stream_bitrate {
+                                decision.target_bitrate_kbps = kbps;
+                            }
+                        }
                         if decision.request_idr_keyframe {
                             state_loop.idr_requested.store(true, Ordering::SeqCst);
                         }
@@ -746,10 +793,6 @@ impl ReplyTarget {
             Self::Udp(addr) => addr.to_string(),
             Self::Relay(cid, _) => format!("relay:{cid}"),
         }
-    }
-
-    fn is_relay(&self) -> bool {
-        matches!(self, Self::Relay(_, _))
     }
 
     async fn send_packet(&self, ep: &EncryptedUdpEndpoint, pkt: &Packet) -> anyhow::Result<()> {
@@ -857,7 +900,17 @@ fn run_stream_audio(
     let Some(mut wasapi) = audio::WasapiLoopbackCapturer::start() else {
         return;
     };
-    let config = audio::AudioCaptureConfig::low_latency_stereo(LaunchMode::PrivateMonitorOff);
+    let mut config = audio::AudioCaptureConfig::low_latency_stereo(LaunchMode::PrivateMonitorOff);
+    let desired_channels = state
+        .cfg
+        .try_lock()
+        .map(|c| c.stream_settings.audio_channels)
+        .unwrap_or(2);
+    config.channels = match desired_channels {
+        6 => 6,
+        8 => 8,
+        _ => 2,
+    };
     let mut framer = audio::AudioFramer::new(config);
     let samples = config.samples_per_frame();
     let interval = Duration::from_millis(u64::from(config.frame_duration_ms));
@@ -887,9 +940,11 @@ fn run_live_capture_stream_thread(
     target: ReplyTarget,
     width: u16,
     height: u16,
-    fps: u8,
+    fps: u16,
     max_frames: u32,
     requested_codec: VideoCodecFormat,
+    manual_bitrate_kbps: Option<u32>,
+    #[cfg_attr(not(windows), allow(unused_variables))] full_range: bool,
 ) {
     #[cfg(windows)]
     let _timer_guard = HighResTimerGuard::new();
@@ -898,7 +953,7 @@ fn run_live_capture_stream_thread(
     #[cfg_attr(not(windows), allow(unused_variables))]
     let idr_req = Arc::clone(&state.idr_requested);
 
-    let target_fps = fps.clamp(15, 120);
+    let target_fps = fps.clamp(15, 240);
     let interval = Duration::from_nanos(1_000_000_000 / u64::from(target_fps));
     let mut next_frame_deadline = std::time::Instant::now();
     #[cfg(windows)]
@@ -918,16 +973,19 @@ fn run_live_capture_stream_thread(
             }
         };
         let enc = if requested_codec != VideoCodecFormat::JpegBaseline {
-            let (kbps, _) = abr_settings;
+            let kbps = manual_bitrate_kbps.unwrap_or(abr_settings.0);
             match h264_encoder::MfH264Encoder::new(
                 u32::from(width),
                 u32::from(height),
                 u32::from(target_fps),
                 kbps * 1000,
+                requested_codec,
+                full_range,
             ) {
                 Ok(e) => {
                     info!(
-                        "H.264 Media Foundation active: {} (hardware={})",
+                        "{:?} Media Foundation active: {} (hardware={})",
+                        e.codec(),
                         e.encoder_name(),
                         e.is_hardware()
                     );
@@ -935,7 +993,7 @@ fn run_live_capture_stream_thread(
                 }
                 Err(err) => {
                     warn!(
-                        "H.264 MFT unavailable ({}), falling back to JPEG baseline",
+                        "Video MFT unavailable ({}), falling back to JPEG baseline",
                         err
                     );
                     None
@@ -981,7 +1039,8 @@ fn run_live_capture_stream_thread(
         if let Ok(abr) = state.abr.try_lock() {
             abr_settings = (abr.current_bitrate_kbps(), abr.current_fec_percentage());
         }
-        let (kbps, fec_pct) = abr_settings;
+        let (auto_kbps, fec_pct) = abr_settings;
+        let kbps = manual_bitrate_kbps.unwrap_or(auto_kbps);
         #[cfg(windows)]
         let encoder_time_us = stream_start.elapsed().as_micros() as u64;
         capture_index = capture_index.wrapping_add(1);
@@ -1022,7 +1081,7 @@ fn run_live_capture_stream_thread(
         #[cfg(windows)]
         if let Some(enc) = h264_enc.as_mut() {
             let result = (|| -> anyhow::Result<()> {
-                if kbps != last_kbps {
+                if manual_bitrate_kbps.is_none() && kbps != last_kbps {
                     enc.update_bitrate(kbps * 1000);
                     last_kbps = kbps;
                 }
@@ -1032,7 +1091,7 @@ fn run_live_capture_stream_thread(
                     for frame in encoded.drain(..) {
                         queue_frame(
                             (ew as u16, eh as u16),
-                            VideoCodecFormat::H264AnnexB,
+                            enc.codec(),
                             frame.keyframe,
                             time_origin + frame.timestamp_us,
                             frame.bytes,
@@ -1087,7 +1146,7 @@ fn run_live_capture_stream_thread(
                 Ok(())
             })();
             if let Err(error) = result {
-                warn!("H.264 encoding failed ({error:#}), switching to JPEG");
+                warn!("Video encoding failed ({error:#}), switching to JPEG");
                 h264_enc = None;
             }
         }

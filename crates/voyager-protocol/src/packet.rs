@@ -53,6 +53,28 @@ pub struct GamepadState {
     pub right_stick_y: i16,
 }
 
+/// A pointer update. Wheel values use Windows wheel units (120 per detent).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MouseState {
+    pub dx: i16,
+    pub dy: i16,
+    pub abs_x: u16,
+    pub abs_y: u16,
+    pub is_absolute: bool,
+    /// Snapshot of all currently pressed buttons.
+    pub buttons: u8,
+    pub wheel_y: i16,
+    pub wheel_x: i16,
+}
+
+impl MouseState {
+    pub const LEFT: u8 = 1;
+    pub const RIGHT: u8 = 2;
+    pub const MIDDLE: u8 = 4;
+    pub const BACK: u8 = 8;
+    pub const FORWARD: u8 = 16;
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Packet {
     HandshakeHello {
@@ -90,9 +112,12 @@ pub enum Packet {
     StartStream {
         width: u16,
         height: u16,
-        fps: u8,
+        fps: u16,
         max_frames: u32,
         codec: VideoCodecFormat,
+        manual_bitrate_kbps: Option<u32>,
+        full_range: bool,
+        hdr: bool,
     },
     StopStream,
     VideoShard(VideoChunkPacket),
@@ -111,8 +136,11 @@ pub enum Packet {
     PhoneStream {
         width: u16,
         height: u16,
-        fps: u8,
+        fps: u16,
         codec: VideoCodecFormat,
+        manual_bitrate_kbps: Option<u32>,
+        full_range: bool,
+        hdr: bool,
     },
     RequestArtwork,
     Artwork {
@@ -124,6 +152,17 @@ pub enum Packet {
         mode: LaunchMode,
         width: u16,
         height: u16,
+    },
+    InstallSteamGame {
+        app_id: String,
+    },
+    MouseInput {
+        seq: u32,
+        state: MouseState,
+    },
+    GamepadRumble {
+        low_freq: u8,
+        high_freq: u8,
     },
 }
 
@@ -154,6 +193,57 @@ pub fn decode_packet(bytes: &[u8]) -> Result<Packet, WireError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn round_trips_mouse_input() {
+        let packet = Packet::MouseInput {
+            seq: u32::MAX,
+            state: MouseState {
+                dx: -256,
+                dy: 120,
+                abs_x: u16::MAX,
+                abs_y: 0,
+                is_absolute: true,
+                buttons: MouseState::LEFT | MouseState::BACK,
+                wheel_y: -120,
+                wheel_x: 120,
+            },
+        };
+        assert_eq!(
+            decode_packet(&encode_packet(&packet).unwrap()).unwrap(),
+            packet
+        );
+    }
+
+    #[test]
+    fn round_trips_extended_stream_requests() {
+        for request in [
+            Packet::StartStream {
+                width: 1920,
+                height: 1080,
+                fps: 240,
+                max_frames: 12,
+                codec: VideoCodecFormat::HevcAnnexB,
+                manual_bitrate_kbps: Some(100_000),
+                full_range: true,
+                hdr: true,
+            },
+            Packet::PhoneStream {
+                width: 2400,
+                height: 1080,
+                fps: 15,
+                codec: VideoCodecFormat::H264AnnexB,
+                manual_bitrate_kbps: None,
+                full_range: false,
+                hdr: false,
+            },
+        ] {
+            assert_eq!(
+                decode_packet(&encode_packet(&request).unwrap()).unwrap(),
+                request
+            );
+        }
+    }
 
     #[test]
     fn encodes_and_decodes_handshake_and_input_packets() {

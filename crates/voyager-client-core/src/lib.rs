@@ -205,9 +205,12 @@ impl VoyagerClient {
                 &Packet::StartStream {
                     width,
                     height,
-                    fps,
+                    fps: u16::from(fps),
                     max_frames,
                     codec,
+                    manual_bitrate_kbps: None,
+                    full_range: false,
+                    hdr: false,
                 },
                 self.host_addr,
             )

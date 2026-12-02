@@ -1,5 +1,7 @@
 #[cfg(windows)]
 use anyhow::Result;
+#[cfg(any(windows, test))]
+use voyager_protocol::media::VideoCodecFormat;
 
 /// Checks whether a byte buffer contains a valid H.264 Annex-B start code (`00 00 00 01` or `00 00 01`).
 #[cfg(test)]
@@ -10,16 +12,52 @@ pub fn has_h264_annex_b_start_code(data: &[u8]) -> bool {
     data.windows(4).any(|w| w == [0, 0, 0, 1]) || data.windows(3).any(|w| w == [0, 0, 1])
 }
 
-/// An IDR slice marks a random access point. Parameter sets alone do not.
 #[cfg(any(windows, test))]
-pub fn is_h264_keyframe(data: &[u8]) -> bool {
-    has_annex_b_nal(data, 5)
+fn annex_b_nal_types(data: &[u8], codec: VideoCodecFormat) -> impl Iterator<Item = u8> + '_ {
+    data.windows(4)
+        .filter(|nal| nal[..3] == [0, 0, 1])
+        .map(move |nal| match codec {
+            VideoCodecFormat::HevcAnnexB => (nal[3] >> 1) & 0x3f,
+            _ => nal[3] & 0x1f,
+        })
 }
 
 #[cfg(any(windows, test))]
-fn has_annex_b_nal(data: &[u8], nal_type: u8) -> bool {
-    data.windows(4)
-        .any(|nal| nal[..3] == [0, 0, 1] && nal[3] & 0x1f == nal_type)
+fn is_keyframe(data: &[u8], codec: VideoCodecFormat) -> bool {
+    annex_b_nal_types(data, codec).any(|kind| match codec {
+        VideoCodecFormat::HevcAnnexB => matches!(kind, 16..=21),
+        _ => kind == 5,
+    })
+}
+
+#[cfg(any(windows, test))]
+fn has_parameter_sets(data: &[u8], codec: VideoCodecFormat) -> bool {
+    let required = match codec {
+        VideoCodecFormat::HevcAnnexB => (1u64 << 32) | (1 << 33) | (1 << 34),
+        _ => (1 << 7) | (1 << 8),
+    };
+    let present = annex_b_nal_types(data, codec).fold(0u64, |mask, kind| mask | (1 << kind));
+    present & required == required
+}
+
+#[cfg(windows)]
+#[derive(Clone, Copy)]
+struct EncoderConfig {
+    width: u32,
+    height: u32,
+    fps: u32,
+    bitrate_bps: u32,
+    codec: VideoCodecFormat,
+    full_range: bool,
+}
+
+#[cfg(windows)]
+fn video_subtype(codec: VideoCodecFormat) -> windows::core::GUID {
+    use windows::Win32::Media::MediaFoundation::{MFVideoFormat_H264, MFVideoFormat_HEVC};
+    match codec {
+        VideoCodecFormat::HevcAnnexB => MFVideoFormat_HEVC,
+        _ => MFVideoFormat_H264,
+    }
 }
 
 #[cfg(windows)]
@@ -29,6 +67,8 @@ pub struct MfH264Encoder {
     codec_api: Option<windows::Win32::Media::MediaFoundation::ICodecAPI>,
     width: u32,
     height: u32,
+    codec: VideoCodecFormat,
+    full_range: bool,
     input_credits: u32,
     in_flight: u32,
     frame_duration_100ns: i64,
@@ -41,9 +81,15 @@ pub struct MfH264Encoder {
 
 #[cfg(windows)]
 impl MfH264Encoder {
-    /// Initializes a Windows Media Foundation H.264 encoder, preferring hardware MFTs (AMF/NVENC/QSV)
-    /// and falling back cleanly to the built-in Windows synchronous H.264 MFT.
-    pub fn new(width: u32, height: u32, fps: u32, bitrate_bps: u32) -> Result<Self> {
+    /// Tries hardware and synchronous encoders for the requested codec, with AVC as the HEVC fallback.
+    pub fn new(
+        width: u32,
+        height: u32,
+        fps: u32,
+        bitrate_bps: u32,
+        codec: VideoCodecFormat,
+        full_range: bool,
+    ) -> Result<Self> {
         use anyhow::anyhow;
         use windows::Win32::Media::MediaFoundation::{
             MFStartup, MFSTARTUP_NOSOCKET, MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER,
@@ -51,9 +97,14 @@ impl MfH264Encoder {
         };
         use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 
-        let w = (width & !1).clamp(160, 3840);
-        let h = (height & !1).clamp(90, 2160);
-        let target_fps = fps.clamp(15, 120);
+        let mut config = EncoderConfig {
+            width: (width & !1).clamp(160, 3840),
+            height: (height & !1).clamp(90, 2160),
+            fps: fps.clamp(15, 240),
+            bitrate_bps,
+            codec,
+            full_range,
+        };
 
         unsafe {
             CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
@@ -62,43 +113,55 @@ impl MfH264Encoder {
         unsafe { MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET)? };
         platform.started = true;
 
-        // Try hardware async MFT first (AMD AMF / NVIDIA NVENC / Intel QSV), then built-in sync H.264 MFT.
-        let hw_flags = MFT_ENUM_FLAG_HARDWARE.0 | MFT_ENUM_FLAG_SORTANDFILTER.0;
-        let mut encoder =
-            match Self::try_init_with_flags(w, h, target_fps, bitrate_bps, hw_flags, true) {
-                Ok(encoder) => encoder,
-                Err(error) => {
-                    tracing::warn!(
-                        "No hardware H.264 MFT accepted {w}x{h}@{target_fps}: {error:#}"
-                    );
-                    let flags = MFT_ENUM_FLAG_SYNCMFT.0 | MFT_ENUM_FLAG_SORTANDFILTER.0;
-                    Self::try_init_with_flags(w, h, target_fps, bitrate_bps, flags, false)
-                        .map_err(|e| anyhow!("Media Foundation H.264 encoder init failed: {e:#}"))?
+        let candidates = if codec == VideoCodecFormat::HevcAnnexB {
+            &[VideoCodecFormat::HevcAnnexB, VideoCodecFormat::H264AnnexB][..]
+        } else {
+            &[VideoCodecFormat::H264AnnexB][..]
+        };
+        let mut last_error = anyhow!("No compatible Media Foundation encoder");
+        for &candidate in candidates {
+            config.codec = candidate;
+            for (flags, hardware) in [
+                (MFT_ENUM_FLAG_HARDWARE, true),
+                (MFT_ENUM_FLAG_SYNCMFT, false),
+            ] {
+                match Self::try_init_with_flags(
+                    config,
+                    flags.0 | MFT_ENUM_FLAG_SORTANDFILTER.0,
+                    hardware,
+                ) {
+                    Ok(mut encoder) => {
+                        if candidate != codec {
+                            tracing::warn!(
+                                "HEVC encoder unavailable for this configuration; using H.264"
+                            );
+                        }
+                        encoder._platform = Some(platform);
+                        return Ok(encoder);
+                    }
+                    Err(error) => last_error = error,
                 }
-            };
-        encoder._platform = Some(platform);
-        Ok(encoder)
+            }
+        }
+        Err(last_error.context("Media Foundation encoder initialization failed"))
     }
 
     fn try_init_with_flags(
-        width: u32,
-        height: u32,
-        fps: u32,
-        bitrate_bps: u32,
+        config: EncoderConfig,
         enum_flags: i32,
         is_hardware: bool,
     ) -> Result<Self> {
         use anyhow::anyhow;
         use windows::Win32::Media::MediaFoundation::{
             IMFActivate, IMFTransform, MFMediaType_Video, MFTEnumEx, MFT_FRIENDLY_NAME_Attribute,
-            MFVideoFormat_H264, MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG, MFT_REGISTER_TYPE_INFO,
+            MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG, MFT_REGISTER_TYPE_INFO,
         };
         use windows::Win32::System::Com::CoTaskMemFree;
 
         unsafe {
             let output_info = MFT_REGISTER_TYPE_INFO {
                 guidMajorType: MFMediaType_Video,
-                guidSubtype: MFVideoFormat_H264,
+                guidSubtype: video_subtype(config.codec),
             };
 
             let mut activates_ptr: *mut Option<IMFActivate> = std::ptr::null_mut();
@@ -120,28 +183,21 @@ impl MfH264Encoder {
                 CoTaskMemFree(Some(activates_ptr.cast()));
             }
 
-            let mut last_error = anyhow!("no matching H.264 MFT found");
+            let mut last_error = anyhow!("no matching video MFT found");
             for act in activates {
                 let name = read_mft_friendly_name(&act, MFT_FRIENDLY_NAME_Attribute)
-                    .unwrap_or_else(|| "Windows H.264 MFT".into());
+                    .unwrap_or_else(|| "Windows video MFT".into());
                 let candidate = act
                     .ActivateObject::<IMFTransform>()
                     .map_err(anyhow::Error::from)
                     .and_then(|transform| {
-                        Self::configure(
-                            transform,
-                            name.clone(),
-                            (width, height),
-                            fps,
-                            bitrate_bps,
-                            is_hardware,
-                        )
+                        Self::configure(transform, name.clone(), config, is_hardware)
                     });
                 match candidate {
                     Ok(encoder) => return Ok(encoder),
                     Err(error) => {
                         tracing::debug!(
-                            "H.264 MFT {name} rejected stream configuration: {error:#}"
+                            "Video MFT {name} rejected stream configuration: {error:#}"
                         );
                         last_error = error.context(name);
                         let _ = act.ShutdownObject();
@@ -155,9 +211,7 @@ impl MfH264Encoder {
     fn configure(
         transform: windows::Win32::Media::MediaFoundation::IMFTransform,
         name: String,
-        (width, height): (u32, u32),
-        fps: u32,
-        bitrate_bps: u32,
+        config: EncoderConfig,
         is_hardware: bool,
     ) -> Result<Self> {
         use windows::core::Interface;
@@ -173,18 +227,31 @@ impl MfH264Encoder {
                 }
             }
 
+            let EncoderConfig {
+                width,
+                height,
+                fps,
+                bitrate_bps,
+                codec,
+                full_range,
+            } = config;
             let frame_size = ((u64::from(width)) << 32) | u64::from(height);
             let frame_rate = ((u64::from(fps)) << 32) | 1u64;
 
-            // 1. Configure H.264 output type
+            // Configure the compressed output before the NV12 input.
             let out_type: IMFMediaType = MFCreateMediaType()?;
             out_type.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
-            out_type.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)?;
-            out_type.SetUINT32(&MF_MT_AVG_BITRATE, bitrate_bps.max(1_000_000))?;
+            out_type.SetGUID(&MF_MT_SUBTYPE, &video_subtype(codec))?;
+            out_type.SetUINT32(&MF_MT_AVG_BITRATE, bitrate_bps)?;
             out_type.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
             out_type.SetUINT64(&MF_MT_FRAME_SIZE, frame_size)?;
             out_type.SetUINT64(&MF_MT_FRAME_RATE, frame_rate)?;
-            let _ = out_type.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_Base.0 as u32);
+            if full_range {
+                out_type.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_0_255.0 as u32)?;
+            }
+            if codec == VideoCodecFormat::H264AnnexB {
+                out_type.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_Base.0 as u32)?;
+            }
             if transform.SetOutputType(0, &out_type, 0).is_err() {
                 let _ = out_type.DeleteItem(&MF_MT_MPEG2_PROFILE);
                 transform.SetOutputType(0, &out_type, 0)?;
@@ -197,6 +264,9 @@ impl MfH264Encoder {
             in_type.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
             in_type.SetUINT64(&MF_MT_FRAME_SIZE, frame_size)?;
             in_type.SetUINT64(&MF_MT_FRAME_RATE, frame_rate)?;
+            if full_range {
+                in_type.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_0_255.0 as u32)?;
+            }
             transform.SetInputType(0, &in_type, 0)?;
 
             let actual_rate = transform
@@ -230,6 +300,8 @@ impl MfH264Encoder {
                 codec_api,
                 width,
                 height,
+                codec,
+                full_range,
                 input_credits: 0,
                 in_flight: 0,
                 frame_duration_100ns: 10_000_000 / i64::from(fps),
@@ -250,6 +322,10 @@ impl MfH264Encoder {
         self.is_hardware
     }
 
+    pub fn codec(&self) -> VideoCodecFormat {
+        self.codec
+    }
+
     pub fn dimensions(&self) -> (u32, u32) {
         (self.width, self.height)
     }
@@ -258,7 +334,7 @@ impl MfH264Encoder {
         use windows::core::VARIANT;
         use windows::Win32::Media::MediaFoundation::CODECAPI_AVEncCommonMeanBitRate;
         if let Some(api) = self.codec_api.as_ref() {
-            let val = VARIANT::from(bitrate_bps.max(1_000_000));
+            let val = VARIANT::from(bitrate_bps);
             unsafe {
                 let _ = api.SetValue(&CODECAPI_AVEncCommonMeanBitRate, &val);
             }
@@ -299,7 +375,21 @@ impl MfH264Encoder {
             let in_buf = MFCreateMemoryBuffer(expected_len as u32)?;
             let mut ptr = std::ptr::null_mut();
             in_buf.Lock(&mut ptr, None, None)?;
-            std::ptr::copy_nonoverlapping(nv12.as_ptr(), ptr, expected_len);
+            if self.full_range {
+                // The capture converter produces studio-range NV12. Expand a copy
+                // while filling the sample so the cached frame stays in studio range.
+                let output = std::slice::from_raw_parts_mut(ptr, expected_len);
+                let luma_len = self.width as usize * self.height as usize;
+                let (y, uv) = output.split_at_mut(luma_len);
+                for (dst, &src) in y.iter_mut().zip(nv12) {
+                    *dst = ((u16::from(src.clamp(16, 235) - 16) * 255 + 109) / 219) as u8;
+                }
+                for (dst, &src) in uv.iter_mut().zip(&nv12[luma_len..]) {
+                    *dst = ((u16::from(src.clamp(16, 240) - 16) * 255 + 112) / 224) as u8;
+                }
+            } else {
+                std::ptr::copy_nonoverlapping(nv12.as_ptr(), ptr, expected_len);
+            }
             in_buf.Unlock()?;
             in_buf.SetCurrentLength(expected_len as u32)?;
 
@@ -428,16 +518,15 @@ impl MfH264Encoder {
         if bytes.is_empty() {
             Ok(None)
         } else {
-            let keyframe = clean_point || is_h264_keyframe(&bytes);
-            if keyframe && !(has_annex_b_nal(&bytes, 7) && has_annex_b_nal(&bytes, 8)) {
+            let keyframe = clean_point || is_keyframe(&bytes, self.codec);
+            if keyframe && !has_parameter_sets(&bytes, self.codec) {
                 if let Ok(media_type) = self.transform.GetOutputCurrentType(0) {
                     if let Ok(size) = media_type.GetBlobSize(&MF_MT_MPEG_SEQUENCE_HEADER) {
                         let mut header = vec![0; size as usize];
                         if media_type
                             .GetBlob(&MF_MT_MPEG_SEQUENCE_HEADER, &mut header, None)
                             .is_ok()
-                            && has_annex_b_nal(&header, 7)
-                            && has_annex_b_nal(&header, 8)
+                            && has_parameter_sets(&header, self.codec)
                         {
                             header.append(&mut bytes);
                             bytes = header;
@@ -518,7 +607,7 @@ unsafe fn configure_low_latency_codec_api(
     let speed = VARIANT::from(33u32);
     let _ = api.SetValue(&CODECAPI_AVEncCommonQualityVsSpeed, &speed);
 
-    let mean_br = VARIANT::from(bitrate_bps.max(1_000_000));
+    let mean_br = VARIANT::from(bitrate_bps);
     let _ = api.SetValue(&CODECAPI_AVEncCommonMeanBitRate, &mean_br);
 
     let gop = VARIANT::from(fps.max(15));
@@ -535,19 +624,33 @@ mod tests {
             0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0x00, 0x1F, 0x00, 0x00, 0x00, 0x01, 0x65, 0x88,
         ];
         assert!(has_h264_annex_b_start_code(&sps_idr));
-        assert!(is_h264_keyframe(&sps_idr));
-        assert!(!is_h264_keyframe(&sps_idr[..8]));
+        assert!(is_keyframe(&sps_idr, VideoCodecFormat::H264AnnexB));
+        assert!(!is_keyframe(&sps_idr[..8], VideoCodecFormat::H264AnnexB));
 
         let p_frame = [0x00, 0x00, 0x00, 0x01, 0x41, 0x9A, 0x24];
         assert!(has_h264_annex_b_start_code(&p_frame));
-        assert!(!is_h264_keyframe(&p_frame));
+        assert!(!is_keyframe(&p_frame, VideoCodecFormat::H264AnnexB));
+    }
+
+    #[test]
+    fn detects_hevc_parameter_sets_and_random_access_frames() {
+        let codec = VideoCodecFormat::HevcAnnexB;
+        let header = [0, 0, 1, 64, 1, 0, 0, 0, 1, 66, 1, 0, 0, 1, 68, 1];
+        assert!(has_parameter_sets(&header, codec));
+        assert!(!has_parameter_sets(&header[..11], codec));
+        assert!(!is_keyframe(&header, codec));
+        assert!(is_keyframe(&[0, 0, 1, 38, 1], codec)); // IDR
+        assert!(is_keyframe(&[0, 0, 0, 1, 42, 1], codec)); // CRA
+        assert!(!is_keyframe(&[0, 0, 1, 2, 1], codec));
     }
 
     #[cfg(windows)]
     #[test]
     fn encodes_nv12_frames_into_real_h264_annex_b_bitstream() {
         use std::time::{Duration, Instant};
-        let mut enc = MfH264Encoder::new(640, 360, 60, 3_000_000).expect("init H.264 MFT");
+        let mut enc =
+            MfH264Encoder::new(640, 360, 60, 3_000_000, VideoCodecFormat::H264AnnexB, false)
+                .expect("init H.264 MFT");
         eprintln!(
             "Testing {} (hardware={}) at 640x360@60",
             enc.encoder_name(),

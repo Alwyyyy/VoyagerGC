@@ -103,7 +103,7 @@ async fn session(ws: &mut WebSocketStream<TcpStream>, token: &str) -> Result<()>
                 }else if msg.get("fallback").is_some() && pending.is_some(){
                     codec=VideoCodecFormat::JpegBaseline;
                     reassembler=FrameReassembler::new();
-                    Packet::StartStream{width:1280,height:720,fps:60,max_frames:0,codec}
+                    Packet::StartStream{width:1280,height:720,fps:60,max_frames:0,codec,manual_bitrate_kbps:None,full_range:false,hdr:false}
                 }else if let Some(state)=msg.get("pad"){
                     seq=seq.wrapping_add(1);
                     Packet::GamepadInput{seq,state:serde_json::from_value::<GamepadState>(state.clone())?}
@@ -119,7 +119,7 @@ async fn session(ws: &mut WebSocketStream<TcpStream>, token: &str) -> Result<()>
                     Packet::SessionStateUpdate(SessionState::InGame{game_id,..}) if pending==Some(game_id)=>{
                         reassembler=FrameReassembler::new();
                         last_frame=None;
-                        Packet::StartStream{width:1280,height:720,fps:60,max_frames:0,codec}
+                        Packet::StartStream{width:1280,height:720,fps:60,max_frames:0,codec,manual_bitrate_kbps:None,full_range:false,hdr:false}
                     }
                     Packet::VideoShard(shard) if pending.is_some()=>{
                         if let Some(frame)=reassembler.push_shard(shard){

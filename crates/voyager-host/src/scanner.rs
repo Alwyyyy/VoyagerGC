@@ -9,6 +9,222 @@ const IGNORED_STEAM_TITLES: &[&str] = &[
     "Proton",
 ];
 
+/// Scans all supported local PC game libraries (Steam, Epic Games, EA App).
+pub fn scan_all_libraries() -> Vec<GameEntry> {
+    let mut games = scan_steam_library();
+    games.extend(scan_epic_library());
+    games.extend(scan_ea_library());
+    games.sort_by_key(|a| a.title.to_lowercase());
+    games
+}
+
+/// Scans Epic Games Launcher installed manifests (`*.item`) when present on Windows.
+pub fn scan_epic_library() -> Vec<GameEntry> {
+    let manifests_dir = Path::new(r"C:\ProgramData\Epic\EpicGamesLauncher\Data\Manifests");
+    let Ok(entries) = fs::read_dir(manifests_dir) else {
+        return Vec::new();
+    };
+    let mut games = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("item") {
+            continue;
+        }
+        let Ok(content) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(&content) else {
+            continue;
+        };
+        let Some(title) = val.get("DisplayName").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let Some(install_loc) = val.get("InstallLocation").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let Some(launch_exe) = val.get("LaunchExecutable").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        if title.trim().is_empty() || install_loc.trim().is_empty() || launch_exe.trim().is_empty()
+        {
+            continue;
+        }
+        let exe_path = Path::new(install_loc).join(launch_exe);
+        if !exe_path.exists() {
+            continue;
+        }
+        let app_name = val.get("AppName").and_then(|v| v.as_str()).unwrap_or(title);
+        games.push(GameEntry {
+            id: deterministic_prefixed_uuid(b"VGCE", app_name),
+            title: title.to_string(),
+            source: GameSource::Epic,
+            app_id: None,
+            launch_target: exe_path.to_string_lossy().into_owned(),
+            working_dir: Some(install_loc.to_string()),
+            executable_hint: Some(launch_exe.to_string()),
+            cover_path: None,
+            profile: GameProfile::default(),
+        });
+    }
+    games
+}
+
+/// Scans EA App / Origin installed games from Windows Registry when present.
+#[cfg(windows)]
+pub fn scan_ea_library() -> Vec<GameEntry> {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_LOCAL_MACHINE,
+        KEY_READ, REG_SZ,
+    };
+
+    fn read_reg_sz(hkey: HKEY, name: &str) -> Option<String> {
+        let val_name: Vec<u16> = format!("{name}\0").encode_utf16().collect();
+        let mut reg_type = 0u32;
+        let mut buf_bytes = 1024u32;
+        let mut buf = vec![0u16; (buf_bytes / 2) as usize];
+        let rc = unsafe {
+            RegQueryValueExW(
+                hkey,
+                val_name.as_ptr(),
+                std::ptr::null_mut(),
+                &mut reg_type,
+                buf.as_mut_ptr().cast::<u8>(),
+                &mut buf_bytes,
+            )
+        };
+        if rc == 0 && reg_type == REG_SZ {
+            let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+            let s = OsString::from_wide(&buf[..len])
+                .to_string_lossy()
+                .into_owned();
+            if !s.trim().is_empty() {
+                return Some(s);
+            }
+        }
+        None
+    }
+
+    let mut games = Vec::new();
+    for root_path in [
+        r"SOFTWARE\WOW6432Node\EA Games",
+        r"SOFTWARE\EA Games",
+        r"SOFTWARE\WOW6432Node\Origin Games",
+    ] {
+        let subkey: Vec<u16> = format!("{root_path}\0").encode_utf16().collect();
+        let mut parent: HKEY = std::ptr::null_mut();
+        unsafe {
+            if RegOpenKeyExW(
+                HKEY_LOCAL_MACHINE,
+                subkey.as_ptr(),
+                0,
+                KEY_READ,
+                &mut parent,
+            ) != 0
+            {
+                continue;
+            }
+            let mut idx = 0u32;
+            loop {
+                let mut name_buf = [0u16; 260];
+                let mut name_len = name_buf.len() as u32;
+                if RegEnumKeyExW(
+                    parent,
+                    idx,
+                    name_buf.as_mut_ptr(),
+                    &mut name_len,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                ) != 0
+                {
+                    break;
+                }
+                idx += 1;
+                let child_name = OsString::from_wide(&name_buf[..name_len as usize])
+                    .to_string_lossy()
+                    .into_owned();
+                let child_key_w: Vec<u16> = format!("{child_name}\0").encode_utf16().collect();
+                let mut child: HKEY = std::ptr::null_mut();
+                if RegOpenKeyExW(parent, child_key_w.as_ptr(), 0, KEY_READ, &mut child) == 0 {
+                    if let Some(dir) = read_reg_sz(child, "Install Dir") {
+                        let title = read_reg_sz(child, "DisplayName").unwrap_or(child_name);
+                        let dir_path = Path::new(&dir);
+                        if dir_path.is_dir() {
+                            if let Some(exe) = find_primary_exe(dir_path) {
+                                games.push(GameEntry {
+                                    id: deterministic_prefixed_uuid(b"VGCA", &title),
+                                    title: title.clone(),
+                                    source: GameSource::Ea,
+                                    app_id: None,
+                                    launch_target: exe,
+                                    working_dir: Some(dir),
+                                    executable_hint: Some(title),
+                                    cover_path: None,
+                                    profile: GameProfile::default(),
+                                });
+                            }
+                        }
+                    }
+                    RegCloseKey(child);
+                }
+            }
+            RegCloseKey(parent);
+        }
+    }
+    games
+}
+
+#[cfg(not(windows))]
+pub fn scan_ea_library() -> Vec<GameEntry> {
+    Vec::new()
+}
+
+fn find_primary_exe(dir: &Path) -> Option<String> {
+    let entries = fs::read_dir(dir).ok()?;
+    let mut best: Option<(u64, String)> = None;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if !p.is_file() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        if !name.ends_with(".exe")
+            || name.contains("unins")
+            || name.contains("crash")
+            || name.contains("cleanup")
+            || name.contains("touchup")
+            || name.contains("activation")
+        {
+            continue;
+        }
+        let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+        if best.as_ref().is_none_or(|(b_sz, _)| size > *b_sz) {
+            best = Some((size, p.to_string_lossy().into_owned()));
+        }
+    }
+    best.map(|(_, path)| path)
+}
+
+pub fn trigger_steam_install(app_id: &str) -> bool {
+    let clean = app_id.trim();
+    if clean.is_empty() || !clean.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        let uri = format!("steam://install/{clean}");
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", &uri])
+            .spawn()
+            .is_ok()
+    }
+    #[cfg(not(windows))]
+    false
+}
+
 /// Dynamically locates Steam via the Windows Registry and discovers installed titles across all libraries.
 pub fn scan_steam_library() -> Vec<GameEntry> {
     let Some(steam_root) = detect_steam_root() else {
@@ -116,9 +332,13 @@ fn find_steam_cover(cover_cache: &Path, appid: &str) -> Option<String> {
 }
 
 fn deterministic_steam_uuid(appid: &str) -> Uuid {
+    deterministic_prefixed_uuid(b"VGCS", appid)
+}
+
+fn deterministic_prefixed_uuid(prefix: &[u8; 4], key: &str) -> Uuid {
     let mut bytes = [0u8; 16];
-    bytes[0..4].copy_from_slice(b"VGCS");
-    for (i, b) in appid.as_bytes().iter().take(12).enumerate() {
+    bytes[0..4].copy_from_slice(prefix);
+    for (i, b) in key.as_bytes().iter().take(12).enumerate() {
         bytes[4 + i] = *b;
     }
     Uuid::from_bytes(bytes)
