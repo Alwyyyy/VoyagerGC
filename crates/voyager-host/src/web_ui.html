@@ -29,13 +29,13 @@
     html, body {
       margin: 0;
       padding: 0;
-      min-height: 100%;
+      height: 100%;
       background: var(--bg);
       color: var(--ink);
       font-family: var(--font-sans);
       font-size: 14px;
       line-height: 1.45;
-      overflow-x: hidden;
+      overflow: hidden;
     }
 
     button, a[href], select, label[for], input[type="checkbox"] { cursor: pointer; }
@@ -44,11 +44,12 @@
 
     .app-shell {
       display: flex;
-      min-height: 100dvh;
+      height: 100dvh;
       width: 100%;
+      overflow: hidden;
     }
 
-    /* Xbox-style left sidebar */
+    /* Xbox-style left sidebar (fixed height, never scrolls away with main content) */
     .sidebar {
       width: 236px;
       flex-shrink: 0;
@@ -58,8 +59,6 @@
       flex-direction: column;
       justify-content: space-between;
       padding: 14px 12px;
-      position: sticky;
-      top: 0;
       height: 100dvh;
       overflow-y: auto;
       z-index: 25;
@@ -208,10 +207,13 @@
     .recent-title { font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .recent-sub { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-    /* Main content pane with atmospheric dynamic hero banner */
+    /* Main content pane with atmospheric dynamic hero banner (scrolls independently) */
     .main-wrap {
       flex: 1;
       min-width: 0;
+      height: 100dvh;
+      overflow-y: auto;
+      overflow-x: hidden;
       position: relative;
       display: flex;
       flex-direction: column;
@@ -839,14 +841,6 @@
             <input id="searchInput" class="search-input" type="search" aria-label="Search for games" placeholder="Search for games..." />
           </div>
         </div>
-
-        <div class="topbar-right">
-          <button type="button" class="btn-ghost" onclick="openAddGameModal()">+ Add game</button>
-          <button type="button" class="btn-pill" onclick="openQrModal()">
-            <span id="topDot" class="dot"></span>
-            <span id="topPillText">Loading...</span>
-          </button>
-        </div>
       </header>
 
       <main id="viewRoot" class="content"></main>
@@ -1036,17 +1030,12 @@
     function renderShellStatus() {
       const s = state.status;
       const online = !!s && state.loadState !== 'error';
-      document.getElementById('sbDot').className = 'dot' + (online ? '' : ' offline');
-      document.getElementById('topDot').className = 'dot' + (online ? '' : ' offline');
-      document.getElementById('sbHost').textContent = online ? s.host_name : 'Offline';
-      if (online) {
-        const fps = s.stream_settings ? s.stream_settings.default_fps : 60;
-        const label = s.stream_active ? `Streaming · ${fps}fps` : `${s.lan_ip}:${s.udp_port}`;
-        document.getElementById('topPillText').textContent = label;
-      } else {
-        document.getElementById('topPillText').textContent = 'Host offline';
-      }
-      document.getElementById('backBtn').style.display = state.page === 'detail' ? 'inline-flex' : 'none';
+      const sbDot = document.getElementById('sbDot');
+      if (sbDot) sbDot.className = 'dot' + (online ? '' : ' offline');
+      const sbHost = document.getElementById('sbHost');
+      if (sbHost) sbHost.textContent = online ? s.host_name : 'Offline';
+      const backBtn = document.getElementById('backBtn');
+      if (backBtn) backBtn.style.display = state.page === 'detail' ? 'inline-flex' : 'none';
       document.querySelectorAll('[data-nav]').forEach(btn => {
         const key = btn.dataset.nav;
         const active = state.page === key || (state.page === 'detail' && key === 'library');

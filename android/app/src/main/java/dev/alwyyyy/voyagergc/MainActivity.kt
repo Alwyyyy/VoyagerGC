@@ -380,7 +380,7 @@ private fun VoyagerCloudApp(
     var showAddDialog by remember { mutableStateOf(false) }
     var showPairDialog by remember { mutableStateOf(false) }
     var showProfileDialog by remember { mutableStateOf(false) }
-    var profileName by remember { mutableStateOf(profilePrefs.getString("profile_name", "Player") ?: "Player") }
+    var profileName by remember { mutableStateOf(profilePrefs.getString("profile_name", "") ?: "") }
     var profileColorHex by remember { mutableStateOf(profilePrefs.getString("profile_color", "#0E7C5A") ?: "#0E7C5A") }
     var profileAvatarBitmap by remember {
         mutableStateOf(
@@ -848,6 +848,7 @@ private fun VoyagerCloudApp(
                 BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxSize()
+                        .displayCutoutPadding()
                         .statusBarsPadding()
                         .navigationBarsPadding(),
                 ) {
@@ -894,15 +895,28 @@ private fun VoyagerCloudApp(
                             }
 
                             Column(modifier = Modifier.fillMaxSize()) {
-                                // Clean Xbox-style top bar with custom user profile avatar on portrait
+                                // Clean camera-safe top bar: PC Host avatar + blank custom profile on left, search bar across
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                        .padding(
+                                            start = 14.dp,
+                                            end = 14.dp,
+                                            top = if (isWide) 12.dp else 26.dp,
+                                            bottom = 10.dp,
+                                        ),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     if (!isWide) {
+                                        PcHostAvatarButton(
+                                            isOnline = isOnline,
+                                            accent = accent,
+                                            surface = surface,
+                                            border = border,
+                                            bg = bg,
+                                            onClick = { showPairDialog = true },
+                                        )
                                         val badgeColor = runCatching {
                                             Color(android.graphics.Color.parseColor(profileColorHex))
                                         }.getOrDefault(playGreen)
@@ -911,7 +925,7 @@ private fun VoyagerCloudApp(
                                                 .size(42.dp)
                                                 .clip(CircleShape)
                                                 .background(badgeColor)
-                                                .border(1.5.dp, Color.White.copy(alpha = 0.65f), CircleShape)
+                                                .border(1.5.dp, Color.White.copy(alpha = 0.45f), CircleShape)
                                                 .clickable {
                                                     draftProfileName = profileName
                                                     showProfileDialog = true
@@ -925,13 +939,6 @@ private fun VoyagerCloudApp(
                                                     contentDescription = "Profile",
                                                     modifier = Modifier.fillMaxSize(),
                                                     contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                                                )
-                                            } else {
-                                                Text(
-                                                    text = profileName.take(1).uppercase().ifBlank { "P" },
-                                                    color = Color.White,
-                                                    fontSize = 15.sp,
-                                                    fontWeight = FontWeight.ExtraBold,
                                                 )
                                             }
                                         }
@@ -959,48 +966,6 @@ private fun VoyagerCloudApp(
                                             unfocusedTextColor = Color.White,
                                         ),
                                     )
-
-                                    Box(
-                                        modifier = Modifier
-                                            .height(44.dp)
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(surface.copy(alpha = 0.9f))
-                                            .border(1.dp, border, RoundedCornerShape(8.dp))
-                                            .clickable { showAddDialog = true }
-                                            .padding(horizontal = 12.dp),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Text("+ Add", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                                    }
-
-                                    Box(
-                                        modifier = Modifier
-                                            .height(44.dp)
-                                            .clip(RoundedCornerShape(999.dp))
-                                            .background(surface.copy(alpha = 0.9f))
-                                            .border(1.dp, border, RoundedCornerShape(999.dp))
-                                            .clickable { showPairDialog = true }
-                                            .padding(horizontal = 12.dp),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(8.dp)
-                                                    .clip(CircleShape)
-                                                    .background(if (isOnline) accent else Color(0xFFEF4444)),
-                                            )
-                                            Text(
-                                                text = if (isOnline) "${effectiveFpsCap}Hz" else "Pair",
-                                                color = Color.White,
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                            )
-                                        }
-                                    }
                                 }
 
                                 // Tab body with smooth Xbox-style fade + slide transition
@@ -1556,13 +1521,6 @@ private fun VoyagerCloudApp(
                                                     modifier = Modifier.fillMaxSize(),
                                                     contentScale = androidx.compose.ui.layout.ContentScale.Crop,
                                                 )
-                                            } else {
-                                                Text(
-                                                    text = profileName.take(1).uppercase().ifBlank { "P" },
-                                                    color = Color.White,
-                                                    fontSize = 13.sp,
-                                                    fontWeight = FontWeight.ExtraBold,
-                                                )
                                             }
                                         }
                                         Box(
@@ -1575,14 +1533,16 @@ private fun VoyagerCloudApp(
                                         )
                                     }
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = profileName.ifBlank { "Player" },
-                                            color = Color.White,
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
+                                        if (profileName.isNotBlank()) {
+                                            Text(
+                                                text = profileName,
+                                                color = Color.White,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
                                         Text(
                                             text = if (isOnline) hostName.ifBlank { "PC Online" } else "Offline",
                                             color = muted,
@@ -1645,37 +1605,25 @@ private fun VoyagerCloudApp(
                             mainContent(Modifier.weight(1f).fillMaxHeight())
                         }
                     } else {
-                        // Portrait: Adaptive Bottom Nav Bar (>= 48dp targets)
-                        Column(modifier = Modifier.fillMaxSize()) {
-                            mainContent(Modifier.weight(1f).fillMaxWidth())
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .background(sidebarBg)
-                                    .border(1.dp, border)
-                                    .padding(horizontal = 6.dp, vertical = 6.dp),
-                                horizontalArrangement = Arrangement.SpaceEvenly,
-                            ) {
-                                MainTab.entries.forEach { tab ->
-                                    val active = activeTab == tab
-                                    Box(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(48.dp)
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(if (active) surfaceElevated else Color.Transparent)
-                                            .clickable { activeTab = tab },
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Text(
-                                            text = tab.label,
-                                            color = if (active) Color.White else muted,
-                                            fontSize = 12.sp,
-                                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                        )
-                                    }
-                                }
-                            }
+                        // Portrait: Floating Translucent Pill Bottom Bar (press-hold translucent preview, opens on release)
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            mainContent(Modifier.fillMaxSize().padding(bottom = 80.dp))
+                            FloatingPillBottomBar(
+                                tabs = listOf(
+                                    0 to MainTab.HOME.label,
+                                    1 to MainTab.LIBRARY.label,
+                                    2 to MainTab.DESKTOP.label,
+                                    3 to MainTab.SETTINGS.label,
+                                ),
+                                activeIndex = MainTab.entries.indexOf(activeTab).coerceAtLeast(0),
+                                playGreen = playGreen,
+                                accent = accent,
+                                border = border,
+                                onSelectIndex = { idx ->
+                                    MainTab.entries.getOrNull(idx)?.let { activeTab = it }
+                                },
+                                modifier = Modifier.align(Alignment.BottomCenter),
+                            )
                         }
                     }
                 }
@@ -1691,6 +1639,7 @@ private fun VoyagerCloudApp(
                         modifier = Modifier
                             .fillMaxSize()
                             .background(bg)
+                            .displayCutoutPadding()
                             .statusBarsPadding()
                             .navigationBarsPadding(),
                     ) {
@@ -2113,23 +2062,16 @@ private fun VoyagerCloudApp(
                                 .clickable { avatarPicker.launch("image/*") },
                             contentAlignment = Alignment.Center,
                         ) {
-                            val bmp = profileAvatarBitmap
-                            if (bmp != null) {
-                                androidx.compose.foundation.Image(
-                                    bitmap = bmp.asImageBitmap(),
-                                    contentDescription = "Profile photo",
-                                    modifier = Modifier.fillMaxSize(),
-                                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                                )
-                            } else {
-                                Text(
-                                    text = draftProfileName.take(1).uppercase().ifBlank { "P" },
-                                    color = Color.White,
-                                    fontSize = 28.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                )
+                                val bmp = profileAvatarBitmap
+                                if (bmp != null) {
+                                    androidx.compose.foundation.Image(
+                                        bitmap = bmp.asImageBitmap(),
+                                        contentDescription = "Profile photo",
+                                        modifier = Modifier.fillMaxSize(),
+                                        contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                                    )
+                                }
                             }
-                        }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(onClick = { avatarPicker.launch("image/*") }) {
                                 Text("Choose Photo")
@@ -2172,7 +2114,7 @@ private fun VoyagerCloudApp(
                 confirmButton = {
                     Button(
                         onClick = {
-                            val cleaned = draftProfileName.trim().ifBlank { "Player" }
+                            val cleaned = draftProfileName.trim()
                             profileName = cleaned
                             profilePrefs.edit()
                                 .putString("profile_name", cleaned)
