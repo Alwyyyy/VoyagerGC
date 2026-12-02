@@ -18,6 +18,7 @@ data class GamepadConfig(
     val touchpadAsMouse: Boolean = true,
     val enableMotionSensors: Boolean = false,
     val emulateMotionWithPhoneGyro: Boolean = false,
+    val gyroSensitivity: Float = 1.0f,
     val enableMouseBackForward: Boolean = true,
 ) {
     init {

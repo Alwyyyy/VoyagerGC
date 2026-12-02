@@ -80,6 +80,7 @@ fun TopRightStatsPopup(
     onToggleExpanded: () -> Unit,
     onCyclePacer: () -> Unit,
     onToggleTouch: () -> Unit,
+    onEditLayout: () -> Unit,
     onExitStream: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -311,6 +312,23 @@ fun TopRightStatsPopup(
                             color = if (touchControlsOn) accent else Color.White,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .height(32.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(Color(0x9923252B))
+                            .border(1.dp, accent.copy(alpha = 0.5f), RoundedCornerShape(6.dp))
+                            .clickable(onClick = onEditLayout)
+                            .padding(horizontal = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "Edit Pad",
+                            color = accent,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
                         )
                     }
                     Box(

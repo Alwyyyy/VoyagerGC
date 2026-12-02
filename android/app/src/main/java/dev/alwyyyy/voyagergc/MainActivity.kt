@@ -330,6 +330,14 @@ private fun VoyagerCloudApp(
         mlSettings = next
         next.save(profilePrefs)
     }
+    var controllerLayout by remember {
+        mutableStateOf(ControllerLayoutState.load(profilePrefs))
+    }
+    fun updateControllerLayout(next: ControllerLayoutState) {
+        controllerLayout = next
+        next.save(profilePrefs)
+    }
+    var editingControllerLayout by remember { mutableStateOf(false) }
     var detectedGamepads by remember { mutableStateOf<List<android.view.InputDevice>>(emptyList()) }
     val effectiveFpsCap = mlSettings.resolveEffectiveFps(panelHzInt)
 
@@ -490,8 +498,8 @@ private fun VoyagerCloudApp(
     val accentInk = activeTheme.onAccent
     val muted = Color(0xFFA3A8B5)
 
-    LaunchedEffect(view) {
-        onRequestLandscape(view == ConsoleView.IN_GAME || view == ConsoleView.SPLASH_LOADING)
+    LaunchedEffect(view, editingControllerLayout) {
+        onRequestLandscape(view == ConsoleView.IN_GAME || view == ConsoleView.SPLASH_LOADING || editingControllerLayout)
     }
 
     @Suppress("DEPRECATION")
@@ -578,7 +586,8 @@ private fun VoyagerCloudApp(
             sessionStartedMs = 0L
         }
     }
-    androidx.activity.compose.BackHandler(enabled = view == ConsoleView.IN_GAME || view == ConsoleView.SPLASH_LOADING) { closeGame() }
+    androidx.activity.compose.BackHandler(enabled = editingControllerLayout) { editingControllerLayout = false }
+    androidx.activity.compose.BackHandler(enabled = !editingControllerLayout && (view == ConsoleView.IN_GAME || view == ConsoleView.SPLASH_LOADING)) { closeGame() }
 
     fun launchSelectedGame(game: LibraryGameCard) {
         recentIds.remove(game.id)
@@ -1404,6 +1413,7 @@ private fun VoyagerCloudApp(
                                                             ),
                                                         )
                                                     },
+                                                    onOpenLayoutEditor = { editingControllerLayout = true },
                                                     panelHz = panelHzInt,
                                                     decoderCaps = decoderCaps,
                                                     detectedGamepadCount = detectedGamepads.size,
@@ -1867,12 +1877,19 @@ private fun VoyagerCloudApp(
 
                     VirtualGamepadOverlay(
                         modifier = Modifier.fillMaxSize(),
+                        layout = controllerLayout,
+                        onLayoutChanged = { updateControllerLayout(it) },
+                        editMode = editingControllerLayout,
+                        onExitEditMode = { editingControllerLayout = false },
                         showOnScreenControls = mlSettings.showOnScreenControls,
                         onlyL3R3 = mlSettings.onlyL3R3,
                         showGuideButton = mlSettings.showGuideButton,
                         enableHaptic = mlSettings.onScreenHaptic,
                         swapFaceButtons = mlSettings.swapFaceButtons,
                         deadzonePct = mlSettings.deadzonePct,
+                        cameraSensitivity = mlSettings.cameraSensitivity,
+                        themePrimary = playGreen,
+                        themeAccent = accent,
                         touchscreenAsTrackpad = mlSettings.touchscreenAsTrackpad,
                         remoteDesktopMouseMode = mlSettings.remoteDesktopMouseMode,
                         onGamepadState = onSendOverlayGamepad,
@@ -1887,55 +1904,90 @@ private fun VoyagerCloudApp(
                         FramePacingMode.PREFER_SMOOTHNESS_VSYNC -> "VSync"
                         FramePacingMode.CAP_TO_FPS -> "CapFPS"
                     }
-                    TopRightStatsPopup(
-                        statsEnabled = mlSettings.showPerfStats,
-                        expanded = statsPopupExpanded,
-                        telemetry = LiveStreamTelemetry(
-                            width = if (liveStreamW > 0) liveStreamW else negotiatedW,
-                            height = if (liveStreamH > 0) liveStreamH else negotiatedH,
-                            codecLabel = liveCodecLabel,
-                            acceptedFps = if (liveAcceptedFps > 0.0) liveAcceptedFps else liveFps.toDouble(),
-                            targetFps = effectiveFpsCap,
-                            rttMs = if (liveRttExactMs > 0.0) liveRttExactMs else liveRttMs.toDouble(),
-                            jitterMs = liveJitterMs,
-                            decodeMs = liveDecodeMs,
-                            queuedFrames = liveQueuedFrames,
-                            droppedFrames = liveDroppedFrames,
-                            packetLossPct = livePacketLossPct,
-                            frameLossPct = liveFrameLossPct,
-                            fecRecoveriesPerSec = liveFecRecPerSec,
-                            bitrateKbps = if (mlSettings.autoBitrate) liveBitrateKbps else mlSettings.resolveManualBitrateKbps(),
-                            fecPct = liveFecPct,
-                            connectionPath = connectionPath,
-                            pacerLabel = pacerLabel,
-                            fullRange = mlSettings.forceFullRange,
-                            hdr = mlSettings.enableHdr,
-                        ),
-                        warningNote = if (!mlSettings.disableWarnings) statusBannerNote else "",
-                        touchControlsOn = mlSettings.showOnScreenControls,
-                        accent = accent,
-                        border = border,
-                        onSetStatsEnabled = { enabled ->
-                            updateSettings(mlSettings.copy(showPerfStats = enabled))
-                            if (!enabled) statsPopupExpanded = false
-                        },
-                        onToggleExpanded = { statsPopupExpanded = !statsPopupExpanded },
-                        onCyclePacer = {
-                            val nextMode = when (mlSettings.framePacing) {
-                                FramePacingMode.MIN_LATENCY -> FramePacingMode.BALANCED
-                                FramePacingMode.BALANCED -> FramePacingMode.PREFER_SMOOTHNESS_VSYNC
-                                FramePacingMode.PREFER_SMOOTHNESS_VSYNC -> FramePacingMode.CAP_TO_FPS
-                                FramePacingMode.CAP_TO_FPS -> FramePacingMode.MIN_LATENCY
-                            }
-                            updateSettings(mlSettings.copy(framePacing = nextMode))
-                        },
-                        onToggleTouch = {
-                            updateSettings(mlSettings.copy(showOnScreenControls = !mlSettings.showOnScreenControls))
-                        },
-                        onExitStream = { closeGame() },
-                        modifier = Modifier.align(Alignment.TopEnd),
-                    )
+                    if (!editingControllerLayout) {
+                        TopRightStatsPopup(
+                            statsEnabled = mlSettings.showPerfStats,
+                            expanded = statsPopupExpanded,
+                            telemetry = LiveStreamTelemetry(
+                                width = if (liveStreamW > 0) liveStreamW else negotiatedW,
+                                height = if (liveStreamH > 0) liveStreamH else negotiatedH,
+                                codecLabel = liveCodecLabel,
+                                acceptedFps = if (liveAcceptedFps > 0.0) liveAcceptedFps else liveFps.toDouble(),
+                                targetFps = effectiveFpsCap,
+                                rttMs = if (liveRttExactMs > 0.0) liveRttExactMs else liveRttMs.toDouble(),
+                                jitterMs = liveJitterMs,
+                                decodeMs = liveDecodeMs,
+                                queuedFrames = liveQueuedFrames,
+                                droppedFrames = liveDroppedFrames,
+                                packetLossPct = livePacketLossPct,
+                                frameLossPct = liveFrameLossPct,
+                                fecRecoveriesPerSec = liveFecRecPerSec,
+                                bitrateKbps = if (mlSettings.autoBitrate) liveBitrateKbps else mlSettings.resolveManualBitrateKbps(),
+                                fecPct = liveFecPct,
+                                connectionPath = connectionPath,
+                                pacerLabel = pacerLabel,
+                                fullRange = mlSettings.forceFullRange,
+                                hdr = mlSettings.enableHdr,
+                            ),
+                            warningNote = if (!mlSettings.disableWarnings) statusBannerNote else "",
+                            touchControlsOn = mlSettings.showOnScreenControls,
+                            accent = accent,
+                            border = border,
+                            onSetStatsEnabled = { enabled ->
+                                updateSettings(mlSettings.copy(showPerfStats = enabled))
+                                if (!enabled) statsPopupExpanded = false
+                            },
+                            onToggleExpanded = { statsPopupExpanded = !statsPopupExpanded },
+                            onCyclePacer = {
+                                val nextMode = when (mlSettings.framePacing) {
+                                    FramePacingMode.MIN_LATENCY -> FramePacingMode.BALANCED
+                                    FramePacingMode.BALANCED -> FramePacingMode.PREFER_SMOOTHNESS_VSYNC
+                                    FramePacingMode.PREFER_SMOOTHNESS_VSYNC -> FramePacingMode.CAP_TO_FPS
+                                    FramePacingMode.CAP_TO_FPS -> FramePacingMode.MIN_LATENCY
+                                }
+                                updateSettings(mlSettings.copy(framePacing = nextMode))
+                            },
+                            onToggleTouch = {
+                                updateSettings(mlSettings.copy(showOnScreenControls = !mlSettings.showOnScreenControls))
+                            },
+                            onEditLayout = {
+                                statsPopupExpanded = false
+                                editingControllerLayout = true
+                            },
+                            onExitStream = { closeGame() },
+                            modifier = Modifier.align(Alignment.TopEnd),
+                        )
+                    }
                 }
+            }
+        }
+
+        // Standalone Full-Screen Landscape Layout Editor when launched from Settings
+        if (editingControllerLayout && view != ConsoleView.IN_GAME) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xFF0E1015)),
+            ) {
+                VirtualGamepadOverlay(
+                    modifier = Modifier.fillMaxSize(),
+                    layout = controllerLayout,
+                    onLayoutChanged = { updateControllerLayout(it) },
+                    editMode = true,
+                    onExitEditMode = { editingControllerLayout = false },
+                    showOnScreenControls = true,
+                    onlyL3R3 = false,
+                    showGuideButton = mlSettings.showGuideButton,
+                    enableHaptic = mlSettings.onScreenHaptic,
+                    swapFaceButtons = mlSettings.swapFaceButtons,
+                    deadzonePct = mlSettings.deadzonePct,
+                    cameraSensitivity = mlSettings.cameraSensitivity,
+                    themePrimary = playGreen,
+                    themeAccent = accent,
+                    touchscreenAsTrackpad = false,
+                    remoteDesktopMouseMode = false,
+                    onGamepadState = {},
+                )
             }
         }
 

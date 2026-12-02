@@ -124,17 +124,21 @@ class GamepadHandler(
     /** Connect this to ControllerSensorHelper, selecting pointer or right-stick aim. */
     fun applyGyro(yaw: Float, pitch: Float, seconds: Float, asMouse: Boolean = mouseMode) {
         if (!config.enableMotionSensors || !yaw.isFinite() || !pitch.isFinite()) return
+        val sens = config.gyroSensitivity.coerceIn(0.25f, 3.5f)
         if (asMouse && onMouseDelta != null) {
             gyroX = 0f
             gyroY = 0f
             emitIfChanged()
             if (seconds.isFinite()) {
                 val dt = seconds.coerceIn(0f, 0.05f)
-                moveMouse(yaw.coerceIn(-20f, 20f) * dt * 220f, pitch.coerceIn(-20f, 20f) * dt * 220f)
+                moveMouse(
+                    yaw.coerceIn(-20f, 20f) * dt * 220f * sens,
+                    pitch.coerceIn(-20f, 20f) * dt * 220f * sens,
+                )
             }
         } else if (!mouseMode) {
-            gyroX = (yaw * 0.12f).coerceIn(-0.35f, 0.35f)
-            gyroY = (-pitch * 0.12f).coerceIn(-0.35f, 0.35f)
+            gyroX = (yaw * 0.16f * sens).coerceIn(-0.85f, 0.85f)
+            gyroY = (-pitch * 0.16f * sens).coerceIn(-0.85f, 0.85f)
             emitIfChanged()
         }
     }

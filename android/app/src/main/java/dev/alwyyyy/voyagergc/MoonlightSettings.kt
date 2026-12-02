@@ -52,6 +52,7 @@ data class MoonlightSettingsState(
     val touchpadAsMouse: Boolean = true,
     val enableMotionSensors: Boolean = false,
     val emulateMotionWithPhoneGyro: Boolean = false,
+    val gyroSensitivity: Float = 1.0f,
 
     // 4. Pengaturan Masukan
     val touchscreenAsTrackpad: Boolean = true,
@@ -63,6 +64,7 @@ data class MoonlightSettingsState(
     val onScreenHaptic: Boolean = true,
     val onlyL3R3: Boolean = false,
     val showGuideButton: Boolean = false,
+    val cameraSensitivity: Float = 1.0f,
 
     // 6. Pengaturan Lanjutan
     val unlockAllFps: Boolean = false,
@@ -89,6 +91,7 @@ data class MoonlightSettingsState(
         touchpadAsMouse = touchpadAsMouse,
         enableMotionSensors = enableMotionSensors,
         emulateMotionWithPhoneGyro = emulateMotionWithPhoneGyro,
+        gyroSensitivity = gyroSensitivity.coerceIn(0.3f, 3.0f),
         enableMouseBackForward = enableMouseBackForward,
     )
 
@@ -160,6 +163,7 @@ data class MoonlightSettingsState(
             .putBoolean("ml_touchpad_mouse", touchpadAsMouse)
             .putBoolean("ml_motion_sensors", enableMotionSensors)
             .putBoolean("ml_emulate_motion", emulateMotionWithPhoneGyro)
+            .putFloat("ml_gyro_sens", gyroSensitivity.coerceIn(0.3f, 3.0f))
             .putBoolean("ml_touch_trackpad", touchscreenAsTrackpad)
             .putBoolean("ml_mouse_back_fwd", enableMouseBackForward)
             .putBoolean("ml_remote_desktop_mouse", remoteDesktopMouseMode)
@@ -167,6 +171,7 @@ data class MoonlightSettingsState(
             .putBoolean("ml_osc_haptic", onScreenHaptic)
             .putBoolean("ml_only_l3r3", onlyL3R3)
             .putBoolean("ml_show_guide", showGuideButton)
+            .putFloat("ml_cam_sens", cameraSensitivity.coerceIn(0.3f, 3.0f))
             .putBoolean("ml_unlock_fps", unlockAllFps)
             .putBoolean("ml_allow_hz_drop", allowRefreshRateDrop)
             .putBoolean("ml_disable_warnings", disableWarnings)
@@ -217,6 +222,7 @@ data class MoonlightSettingsState(
                 touchpadAsMouse = prefs.getBoolean("ml_touchpad_mouse", true),
                 enableMotionSensors = prefs.getBoolean("ml_motion_sensors", false),
                 emulateMotionWithPhoneGyro = prefs.getBoolean("ml_emulate_motion", false),
+                gyroSensitivity = prefs.getFloat("ml_gyro_sens", 1.0f).coerceIn(0.3f, 3.0f),
                 touchscreenAsTrackpad = prefs.getBoolean("ml_touch_trackpad", true),
                 enableMouseBackForward = prefs.getBoolean("ml_mouse_back_fwd", true),
                 remoteDesktopMouseMode = prefs.getBoolean("ml_remote_desktop_mouse", false),
@@ -224,6 +230,7 @@ data class MoonlightSettingsState(
                 onScreenHaptic = prefs.getBoolean("ml_osc_haptic", true),
                 onlyL3R3 = prefs.getBoolean("ml_only_l3r3", false),
                 showGuideButton = prefs.getBoolean("ml_show_guide", false),
+                cameraSensitivity = prefs.getFloat("ml_cam_sens", 1.0f).coerceIn(0.3f, 3.0f),
                 unlockAllFps = prefs.getBoolean("ml_unlock_fps", false),
                 allowRefreshRateDrop = prefs.getBoolean("ml_allow_hz_drop", false),
                 disableWarnings = prefs.getBoolean("ml_disable_warnings", false),
@@ -274,6 +281,7 @@ fun MoonlightSettingsSection(
     settings: MoonlightSettingsState,
     onChange: (MoonlightSettingsState) -> Unit,
     onResetDefaults: () -> Unit,
+    onOpenLayoutEditor: () -> Unit,
     panelHz: Int,
     decoderCaps: HardwareDecoderCapabilities,
     detectedGamepadCount: Int,
@@ -770,12 +778,22 @@ fun MoonlightSettingsSection(
                 )
                 SettingsToggleRow(
                     title = "Emulasikan dukungan sensor motion gamepad",
-                    subtitle = "Gunakan gyroscope bawaan HP bila kontroler tidak memiliki sensor gerak",
+                    subtitle = "Gunakan gyroscope bawaan HP bila kontroler tidak memiliki sensor gerak (default OFF)",
                     checked = settings.emulateMotionWithPhoneGyro,
                     muted = muted,
                     accent = accent,
                     playGreen = playGreen,
                     onCheckedChange = { onChange(settings.copy(emulateMotionWithPhoneGyro = it)) },
+                )
+                HorizontalDivider(color = border)
+                SensitivityControlBlock(
+                    title = "Sensitivitas Gyro",
+                    value = settings.gyroSensitivity,
+                    surfaceElevated = surfaceElevated,
+                    border = border,
+                    playGreen = playGreen,
+                    accent = accent,
+                    onValueChange = { onChange(settings.copy(gyroSensitivity = it)) },
                 )
             }
         }
@@ -878,6 +896,24 @@ fun MoonlightSettingsSection(
                     playGreen = playGreen,
                     onCheckedChange = { onChange(settings.copy(showGuideButton = it)) },
                 )
+                HorizontalDivider(color = border)
+                SensitivityControlBlock(
+                    title = "Sensitivitas Kamera Layar (Touch-Look)",
+                    value = settings.cameraSensitivity,
+                    surfaceElevated = surfaceElevated,
+                    border = border,
+                    playGreen = playGreen,
+                    accent = accent,
+                    onValueChange = { onChange(settings.copy(cameraSensitivity = it)) },
+                )
+                Button(
+                    onClick = onOpenLayoutEditor,
+                    modifier = Modifier.fillMaxWidth().height(46.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = playGreen, contentColor = Color.White),
+                    shape = RoundedCornerShape(8.dp),
+                ) {
+                    Text("Buka Editor Layout Controller (Pro)", fontWeight = FontWeight.Bold)
+                }
             }
         }
 
@@ -974,6 +1010,63 @@ fun MoonlightSettingsSection(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun SensitivityControlBlock(
+    title: String,
+    value: Float,
+    surfaceElevated: Color,
+    border: Color,
+    playGreen: Color,
+    accent: Color,
+    onValueChange: (Float) -> Unit,
+) {
+    val presets = listOf(
+        "0.6" to "Slow",
+        "1.0" to "Medium",
+        "1.5" to "Fast",
+        "2.2" to "Pro",
+    )
+    val selectedKey = presets.minByOrNull { kotlin.math.abs(it.first.toFloat() - value) }
+        ?.takeIf { kotlin.math.abs(it.first.toFloat() - value) < 0.08f }?.first ?: ""
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(title, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            Text(
+                text = "${String.format(java.util.Locale.US, "%.2f", value)}x",
+                color = accent,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+        ChipRowSelector(
+            options = presets,
+            selectedKey = selectedKey,
+            surfaceElevated = surfaceElevated,
+            border = border,
+            playGreen = playGreen,
+            accent = accent,
+            onSelect = { key -> key.toFloatOrNull()?.let(onValueChange) },
+        )
+        Slider(
+            value = value.coerceIn(0.3f, 3.0f),
+            onValueChange = { v ->
+                val snapped = (v * 20f).roundToInt() / 20f
+                onValueChange(snapped.coerceIn(0.3f, 3.0f))
+            },
+            valueRange = 0.3f..3.0f,
+            colors = SliderDefaults.colors(
+                thumbColor = accent,
+                activeTrackColor = playGreen,
+                inactiveTrackColor = surfaceElevated,
+            ),
+        )
     }
 }
 
