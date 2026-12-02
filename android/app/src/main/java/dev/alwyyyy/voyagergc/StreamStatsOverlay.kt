@@ -74,6 +74,7 @@ fun TopRightStatsPopup(
     telemetry: LiveStreamTelemetry,
     warningNote: String,
     touchControlsOn: Boolean,
+    strings: VoyagerStrings = stringsFor(AppLanguage.EN),
     accent: Color,
     border: Color,
     onSetStatsEnabled: (Boolean) -> Unit,
@@ -197,7 +198,7 @@ fun TopRightStatsPopup(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "PERFORMANCE STATS",
+                        text = strings.statsHeader,
                         color = accent,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.ExtraBold,
@@ -226,24 +227,24 @@ fun TopRightStatsPopup(
                     telemetry.codecLabel
                 }
 
-                StatRow("Video", "$resStr · $codecDesc", Color.White)
+                StatRow(strings.statVideo, "$resStr · $codecDesc", Color.White)
                 StatRow(
-                    "Frame Rate",
+                    strings.statFps,
                     String.format(Locale.US, "%.1f / %d fps", telemetry.acceptedFps, telemetry.targetFps),
                     fpsColor,
                 )
                 StatRow(
-                    "Network RTT",
+                    strings.statRtt,
                     String.format(Locale.US, "%.1f ms (±%.1f ms)", telemetry.rttMs, telemetry.jitterMs),
                     rttColor,
                 )
                 StatRow(
-                    "Decode",
+                    strings.statDecode,
                     String.format(Locale.US, "%.2f ms (Q:%d)", telemetry.decodeMs, telemetry.queuedFrames),
                     if (telemetry.decodeMs <= 12.0) Color(0xFF34D399) else Color(0xFFF59E0B),
                 )
                 StatRow(
-                    "Bitrate / FEC",
+                    strings.statBitrate,
                     String.format(
                         Locale.US,
                         "%.1f Mbps · FEC %d%% (%.0f/s)",
@@ -254,10 +255,10 @@ fun TopRightStatsPopup(
                     Color.White,
                 )
                 StatRow(
-                    "Loss / Drops",
+                    strings.statLoss,
                     String.format(
                         Locale.US,
-                        "%.1f%% loss · %d drops",
+                        "%.1f%% · %d drops",
                         maxOf(telemetry.packetLossPct, telemetry.frameLossPct),
                         telemetry.droppedFrames,
                     ),
@@ -325,7 +326,7 @@ fun TopRightStatsPopup(
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = "Edit Pad",
+                            text = strings.editPad,
                             color = accent,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
@@ -383,6 +384,7 @@ private fun StatRow(label: String, value: String, valueColor: Color) {
 @Composable
 fun PostStreamLatencyDialog(
     report: PostStreamLatencyReport,
+    strings: VoyagerStrings = stringsFor(AppLanguage.EN),
     playGreen: Color,
     accent: Color,
     surface: Color,
@@ -402,7 +404,7 @@ fun PostStreamLatencyDialog(
         textContentColor = Color.White,
         title = {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("Ringkasan Latency Stream", fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
+                Text(strings.summaryTitle, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
                 Text(
                     text = "${report.title} · ${report.resolution} · ${report.codecLabel} · $durationLabel",
                     color = Color(0xFFA3A8B5),
@@ -421,31 +423,31 @@ fun PostStreamLatencyDialog(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 StatRow(
-                    "Est. Total Latency",
+                    strings.summaryEstLatency,
                     String.format(Locale.US, "%.1f ms", totalLatencyMs),
                     if (totalLatencyMs <= 25.0) accent else Color(0xFFF59E0B),
                 )
                 StatRow(
-                    "Rata-rata Network RTT",
+                    strings.summaryAvgRtt,
                     String.format(Locale.US, "%.1f ms (±%.1f ms)", report.avgRttMs, report.avgJitterMs),
                     Color.White,
                 )
                 StatRow(
-                    "Rata-rata Decode",
+                    strings.summaryAvgDecode,
                     String.format(Locale.US, "%.2f ms", report.avgDecodeMs),
                     Color.White,
                 )
                 StatRow(
-                    "Rata-rata FPS",
+                    strings.summaryAvgFps,
                     String.format(Locale.US, "%.1f fps", report.avgFps),
                     accent,
                 )
                 StatRow(
-                    "Packet Loss / Drops",
+                    strings.summaryLossDrops,
                     String.format(Locale.US, "%.2f%% · %d frames", report.avgPacketLossPct, report.droppedFrames),
                     if (report.droppedFrames == 0L && report.avgPacketLossPct < 0.5) accent else Color(0xFFF59E0B),
                 )
-                StatRow("Jalur Koneksi", report.connectionPath, Color(0xFFD7DBE5))
+                StatRow(strings.summaryPath, report.connectionPath, Color(0xFFD7DBE5))
             }
         },
         confirmButton = {
@@ -454,7 +456,7 @@ fun PostStreamLatencyDialog(
                 colors = ButtonDefaults.buttonColors(containerColor = playGreen, contentColor = Color.White),
                 shape = RoundedCornerShape(8.dp),
             ) {
-                Text("Selesai", fontWeight = FontWeight.Bold)
+                Text(strings.done, fontWeight = FontWeight.Bold)
             }
         },
     )

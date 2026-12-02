@@ -78,6 +78,11 @@ fun VirtualGamepadOverlay(
     swapFaceButtons: Boolean = false,
     deadzonePct: Int = 8,
     cameraSensitivity: Float = 1.0f,
+    autoSprintEnabled: Boolean = false,
+    autoSprintMode: String = "popup_lock",
+    autoSprintButton: String = "L3",
+    autoSprintBehavior: String = "hold",
+    strings: VoyagerStrings = stringsFor(AppLanguage.EN),
     themePrimary: Color = Color(0xFF2563EB),
     themeAccent: Color = Color(0xFF38BDF8),
     touchscreenAsTrackpad: Boolean = false,
@@ -86,6 +91,20 @@ fun VirtualGamepadOverlay(
     onMouseInput: (dx: Int, dy: Int, absX: Int, absY: Int, isAbsolute: Boolean, buttons: Int, wheelY: Int) -> Unit = { _, _, _, _, _, _, _ -> },
 ) {
     val state = remember { MobileGamepadState() }
+    var manualButtonsMask by remember { mutableIntStateOf(0) }
+    var manualLeftTrigger by remember { mutableIntStateOf(0) }
+    var manualRightTrigger by remember { mutableIntStateOf(0) }
+    var manualLeftStickX by remember { mutableStateOf<Short>(0) }
+    var manualLeftStickY by remember { mutableStateOf<Short>(0) }
+
+    var autoSprintEngaged by remember { mutableStateOf(false) }
+    var prevLogicalSprinting by remember { mutableStateOf(false) }
+    var sprintLocked by remember { mutableStateOf(false) }
+    var thresholdSprinting by remember { mutableStateOf(false) }
+    var leftStickDragging by remember { mutableStateOf(false) }
+    var showLockPopupDuringDrag by remember { mutableStateOf(false) }
+    var lockZoneHovered by remember { mutableStateOf(false) }
+
     val ctx = LocalContext.current
     val view = LocalView.current
     val vibrator = remember(ctx) { resolveVibrator(ctx) }
@@ -93,6 +112,7 @@ fun VirtualGamepadOverlay(
     val scope = rememberCoroutineScope()
     val deadzone = (deadzonePct.coerceIn(1, 30)) / 100f
     var camDecayJob by remember { mutableStateOf<Job?>(null) }
+    var sprintPulseJob by remember { mutableStateOf<Job?>(null) }
 
     // Editor selection state
     var selectedBtnId by remember { mutableStateOf<VirtualControlId?>(VirtualControlId.RT) }
@@ -103,16 +123,57 @@ fun VirtualGamepadOverlay(
         triggerControlHaptic(vibrator, view, strong)
     }
 
-    fun emit() {
-        onGamepadState(state.copy())
-    }
-
     fun resolveBit(id: VirtualControlId): Int = when (id) {
         VirtualControlId.A -> if (swapFaceButtons) 0x2000 else 0x1000
         VirtualControlId.B -> if (swapFaceButtons) 0x1000 else 0x2000
         VirtualControlId.X -> if (swapFaceButtons) 0x8000 else 0x4000
         VirtualControlId.Y -> if (swapFaceButtons) 0x4000 else 0x8000
         else -> id.xusbBit
+    }
+
+    fun resolveSprintControl(): VirtualControlId =
+        VirtualControlId.entries.firstOrNull { it.name == autoSprintButton } ?: VirtualControlId.L3
+
+    fun emit() {
+        val sprintCtrl = resolveSprintControl()
+        val addBit = if (autoSprintEngaged && !sprintCtrl.isLeftTrigger && !sprintCtrl.isRightTrigger) {
+            resolveBit(sprintCtrl)
+        } else {
+            0
+        }
+        val addLt = if (autoSprintEngaged && sprintCtrl.isLeftTrigger) 255 else 0
+        val addRt = if (autoSprintEngaged && sprintCtrl.isRightTrigger) 255 else 0
+        state.buttonsMask = manualButtonsMask or addBit
+        state.leftTrigger = maxOf(manualLeftTrigger, addLt)
+        state.rightTrigger = maxOf(manualRightTrigger, addRt)
+        state.leftStickX = if (sprintLocked) 0 else manualLeftStickX
+        state.leftStickY = if (sprintLocked) Short.MAX_VALUE else manualLeftStickY
+        onGamepadState(state.copy())
+    }
+
+    fun updateLogicalSprinting(sprinting: Boolean) {
+        if (sprinting == prevLogicalSprinting) return
+        prevLogicalSprinting = sprinting
+        if (autoSprintBehavior == "pulse") {
+            if (sprinting) {
+                sprintPulseJob?.cancel()
+                sprintPulseJob = scope.launch {
+                    autoSprintEngaged = true
+                    emit()
+                    delay(95L)
+                    autoSprintEngaged = false
+                    emit()
+                }
+            } else {
+                sprintPulseJob?.cancel()
+                autoSprintEngaged = false
+                emit()
+            }
+        } else {
+            sprintPulseJob?.cancel()
+            autoSprintEngaged = sprinting
+            emit()
+        }
     }
 
     fun resolveTextLabel(id: VirtualControlId): String = when (id) {
@@ -126,27 +187,27 @@ fun VirtualGamepadOverlay(
     fun setControlPressed(id: VirtualControlId, pressed: Boolean) {
         if (id.isLeftTrigger) {
             val v = if (pressed) 255 else 0
-            if (v != state.leftTrigger) {
+            if (v != manualLeftTrigger) {
                 if (pressed) hapticTap(true)
-                state.leftTrigger = v
+                manualLeftTrigger = v
                 emit()
             }
             return
         }
         if (id.isRightTrigger) {
             val v = if (pressed) 255 else 0
-            if (v != state.rightTrigger) {
+            if (v != manualRightTrigger) {
                 if (pressed) hapticTap(true)
-                state.rightTrigger = v
+                manualRightTrigger = v
                 emit()
             }
             return
         }
         val bit = resolveBit(id)
-        val next = if (pressed) state.buttonsMask or bit else state.buttonsMask and bit.inv()
-        if (next != state.buttonsMask) {
+        val next = if (pressed) manualButtonsMask or bit else manualButtonsMask and bit.inv()
+        if (next != manualButtonsMask) {
             if (pressed) hapticTap(id == VirtualControlId.L3 || id == VirtualControlId.R3 || id == VirtualControlId.GUIDE)
-            state.buttonsMask = next
+            manualButtonsMask = next
             emit()
         }
     }
@@ -186,22 +247,25 @@ fun VirtualGamepadOverlay(
     }
 
     // Release any held virtual buttons when overlay mode is disabled or entering editor.
-    DisposableEffect(showOnScreenControls, onlyL3R3, editMode) {
+    DisposableEffect(showOnScreenControls, onlyL3R3, editMode, autoSprintEnabled) {
         onDispose {
             camDecayJob?.cancel()
-            if (state.buttonsMask != 0 || state.leftTrigger != 0 || state.rightTrigger != 0 ||
-                state.leftStickX != 0.toShort() || state.leftStickY != 0.toShort() ||
-                state.rightStickX != 0.toShort() || state.rightStickY != 0.toShort()
-            ) {
-                state.buttonsMask = 0
-                state.leftTrigger = 0
-                state.rightTrigger = 0
-                state.leftStickX = 0
-                state.leftStickY = 0
-                state.rightStickX = 0
-                state.rightStickY = 0
-                emit()
-            }
+            sprintPulseJob?.cancel()
+            manualButtonsMask = 0
+            manualLeftTrigger = 0
+            manualRightTrigger = 0
+            manualLeftStickX = 0
+            manualLeftStickY = 0
+            autoSprintEngaged = false
+            prevLogicalSprinting = false
+            sprintLocked = false
+            thresholdSprinting = false
+            leftStickDragging = false
+            showLockPopupDuringDrag = false
+            lockZoneHovered = false
+            state.rightStickX = 0
+            state.rightStickY = 0
+            emit()
         }
     }
 
@@ -275,7 +339,7 @@ fun VirtualGamepadOverlay(
                         )
                     }
                     Text(
-                        text = "ZONA KAMERA (RIGHT STICK)",
+                        text = strings.editorCamZoneLabel,
                         color = themeAccent,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.ExtraBold,
@@ -408,9 +472,13 @@ fun VirtualGamepadOverlay(
                     )
                 }
             } else {
-                // Left Analog Stick (draggable in editMode)
+                // Left Analog Stick (draggable in editMode) + Auto-Sprint / PUBG Sprint Lock Pop-up
                 val lsSize = layout.leftStickSizeDp.dp
                 val lsHalfPx = with(density) { (lsSize / 2).toPx() }
+                val lsCenterX = layout.leftStickX * screenWpx
+                val lsCenterY = layout.leftStickY * screenHpx
+                val lockZoneExtraPx = with(density) { 22.dp.toPx() }
+
                 VirtualAnalogStick(
                     size = lsSize,
                     label = "L",
@@ -418,9 +486,56 @@ fun VirtualGamepadOverlay(
                     themeAccent = themeAccent,
                     editMode = editMode,
                     onMoved = { nx, ny ->
-                        state.leftStickX = applyDeadzone(nx)
-                        state.leftStickY = applyDeadzone(-ny)
+                        manualLeftStickX = applyDeadzone(nx)
+                        manualLeftStickY = applyDeadzone(-ny)
+                        if (autoSprintEnabled && !editMode && autoSprintMode == "threshold") {
+                            val forwardPct = -ny
+                            val nextThreshold = if (thresholdSprinting) {
+                                forwardPct >= 0.68f && abs(nx) <= 0.55f
+                            } else {
+                                forwardPct >= 0.84f && abs(nx) <= 0.48f
+                            }
+                            if (nextThreshold != thresholdSprinting) {
+                                thresholdSprinting = nextThreshold
+                                if (nextThreshold) hapticTap(false)
+                                updateLogicalSprinting(nextThreshold || sprintLocked)
+                            }
+                        }
                         emit()
+                    },
+                    onRawDrag = { rawDx, rawDy, maxRadPx, released ->
+                        if (!autoSprintEnabled || editMode || autoSprintMode != "popup_lock") {
+                            leftStickDragging = false
+                            showLockPopupDuringDrag = false
+                            lockZoneHovered = false
+                            return@VirtualAnalogStick
+                        }
+                        if (!released) {
+                            // Touching/moving left stick clears an existing sprint lock so the player regains manual control
+                            if (!leftStickDragging && sprintLocked) {
+                                sprintLocked = false
+                                updateLogicalSprinting(thresholdSprinting)
+                                emit()
+                            }
+                            leftStickDragging = true
+                            showLockPopupDuringDrag = rawDy < -maxRadPx * 0.28f
+                            val inLockZone = rawDy < -(maxRadPx + lockZoneExtraPx) && abs(rawDx) <= maxRadPx * 0.82f
+                            if (inLockZone != lockZoneHovered) {
+                                lockZoneHovered = inLockZone
+                                if (inLockZone) hapticTap(true)
+                            }
+                        } else {
+                            val lockOnRelease = lockZoneHovered
+                            leftStickDragging = false
+                            showLockPopupDuringDrag = false
+                            lockZoneHovered = false
+                            if (lockOnRelease) {
+                                sprintLocked = true
+                                hapticTap(true)
+                                updateLogicalSprinting(true)
+                                emit()
+                            }
+                        }
                     },
                     onEditorDrag = { dxPx, dyPx ->
                         val nx = (layout.leftStickX + dxPx / screenWpx).coerceIn(0.08f, 0.92f)
@@ -429,11 +544,76 @@ fun VirtualGamepadOverlay(
                     },
                     modifier = Modifier.offset {
                         IntOffset(
-                            (layout.leftStickX * screenWpx - lsHalfPx).roundToInt(),
-                            (layout.leftStickY * screenHpx - lsHalfPx).roundToInt(),
+                            (lsCenterX - lsHalfPx).roundToInt(),
+                            (lsCenterY - lsHalfPx).roundToInt(),
                         )
                     },
                 )
+
+                // Floating PUBG-style Sprint Lock Pop-up right above the Left Stick
+                val showPopupBadge = autoSprintEnabled && !editMode && (
+                    (autoSprintMode == "popup_lock" && (showLockPopupDuringDrag || sprintLocked)) ||
+                        (autoSprintMode == "threshold" && thresholdSprinting)
+                    )
+                if (showPopupBadge) {
+                    val badgeW = 92.dp
+                    val badgeHalfW = with(density) { (badgeW / 2).toPx() }
+                    val badgeGapPx = with(density) { 58.dp.toPx() }
+                    val highlighted = lockZoneHovered || sprintLocked || thresholdSprinting
+                    Column(
+                        modifier = Modifier
+                            .offset {
+                                IntOffset(
+                                    (lsCenterX - badgeHalfW).roundToInt(),
+                                    (lsCenterY - lsHalfPx - badgeGapPx).roundToInt().coerceAtLeast(12),
+                                )
+                            }
+                            .width(badgeW)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(
+                                if (highlighted) themePrimary.copy(alpha = 0.88f) else Color(0xCC151619),
+                            )
+                            .border(
+                                width = if (highlighted) 1.8.dp else 1.2.dp,
+                                color = if (highlighted) Color.White else themeAccent.copy(alpha = 0.85f),
+                                shape = RoundedCornerShape(999.dp),
+                            )
+                            .clickable(enabled = sprintLocked) {
+                                sprintLocked = false
+                                updateLogicalSprinting(false)
+                                emit()
+                            }
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            ControllerActionIcon(
+                                icon = ControllerIcon.SPRINT,
+                                tint = if (highlighted) Color.White else themeAccent,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = strings.sprintLockBadge,
+                                color = Color.White,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1,
+                            )
+                        }
+                        if (sprintLocked) {
+                            Text(
+                                text = "Tap",
+                                color = Color(0xFFE2E8F0),
+                                fontSize = 8.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
 
                 // Optional Right Analog Stick (shown in Classic preset or if enabled in editor)
                 if (layout.rightStickVisible) {
@@ -517,6 +697,7 @@ fun VirtualGamepadOverlay(
                 layout = layout,
                 selectedBtnId = selectedBtnId,
                 editingCameraZone = editingCameraZone,
+                strings = strings,
                 themePrimary = themePrimary,
                 themeAccent = themeAccent,
                 onSelectCameraZone = { editingCameraZone = it },
@@ -532,6 +713,7 @@ private fun ControllerLayoutEditorHud(
     layout: ControllerLayoutState,
     selectedBtnId: VirtualControlId?,
     editingCameraZone: Boolean,
+    strings: VoyagerStrings,
     themePrimary: Color,
     themeAccent: Color,
     onSelectCameraZone: (Boolean) -> Unit,
@@ -554,21 +736,21 @@ private fun ControllerLayoutEditorHud(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             EditorPill(
-                label = "Shooter",
+                label = strings.editorPresetShooter,
                 active = layout.presetName == "shooter",
                 themePrimary = themePrimary,
                 themeAccent = themeAccent,
                 onClick = { onLayoutChanged(ControllerLayoutState.shooterPreset()) },
             )
             EditorPill(
-                label = "Classic",
+                label = strings.editorPresetClassic,
                 active = layout.presetName == "classic",
                 themePrimary = themePrimary,
                 themeAccent = themeAccent,
                 onClick = { onLayoutChanged(ControllerLayoutState.classicPreset()) },
             )
             EditorPill(
-                label = if (layout.cameraZone.enabled) "Zona Kamera: ON" else "Zona Kamera: OFF",
+                label = if (layout.cameraZone.enabled) "Cam Zone: ON" else "Cam Zone: OFF",
                 active = editingCameraZone,
                 themePrimary = themePrimary,
                 themeAccent = themeAccent,
@@ -585,7 +767,7 @@ private fun ControllerLayoutEditorHud(
                 },
             )
             EditorPill(
-                label = if (layout.rightStickVisible) "Stik R: ON" else "Stik R: OFF",
+                label = if (layout.rightStickVisible) "Stick R: ON" else "Stick R: OFF",
                 active = layout.rightStickVisible,
                 themePrimary = themePrimary,
                 themeAccent = themeAccent,
@@ -602,7 +784,7 @@ private fun ControllerLayoutEditorHud(
                     .padding(horizontal = 14.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Text("Simpan & Selesai", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+                Text(strings.editorSaveDone, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
             }
         }
 
@@ -630,21 +812,21 @@ private fun ControllerLayoutEditorHud(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "Tombol ${selectedBtn.id.defaultLabel} · Geser di layar untuk pindah",
+                        text = "${selectedBtn.id.defaultLabel}",
                         color = Color.White,
-                        fontSize = 11.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         EditorPill(
-                            label = if (selectedBtn.followCamera) "Ikut Kamera: ON" else "Ikut Kamera: OFF",
+                            label = "${strings.editorFollowCam}: ${if (selectedBtn.followCamera) "ON" else "OFF"}",
                             active = selectedBtn.followCamera,
                             themePrimary = themePrimary,
                             themeAccent = themeAccent,
                             onClick = { mutateBtn { it.copy(followCamera = !it.followCamera) } },
                         )
                         EditorPill(
-                            label = if (selectedBtn.visible) "Tampil" else "Sembunyi",
+                            label = if (selectedBtn.visible) strings.editorVisible else strings.editorHidden,
                             active = selectedBtn.visible,
                             themePrimary = themePrimary,
                             themeAccent = themeAccent,
@@ -709,7 +891,7 @@ private fun ControllerLayoutEditorHud(
                                 )
                             }
                             Text(
-                                text = ic.label,
+                                text = ic.localizedLabel(strings),
                                 color = if (active) themeAccent else Color.White,
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -1218,6 +1400,7 @@ private fun VirtualAnalogStick(
     themeAccent: Color,
     editMode: Boolean,
     onMoved: (Float, Float) -> Unit,
+    onRawDrag: (rawDx: Float, rawDy: Float, maxRadiusPx: Float, released: Boolean) -> Unit = { _, _, _, _ -> },
     onEditorDrag: (Float, Float) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1267,6 +1450,7 @@ private fun VirtualAnalogStick(
                             }
                             knobOffset = clamped
                             onMoved(clamped.x / maxRadiusPx, clamped.y / maxRadiusPx)
+                            onRawDrag(dx, dy, maxRadiusPx, false)
                         }
 
                         updateFrom(down.position)
@@ -1282,6 +1466,7 @@ private fun VirtualAnalogStick(
                         active = false
                         knobOffset = Offset.Zero
                         onMoved(0f, 0f)
+                        onRawDrag(0f, 0f, maxRadiusPx, true)
                     }
                 }
             },

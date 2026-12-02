@@ -871,6 +871,95 @@
     function getSavedThemeId() {
       try { return localStorage.getItem('voyager-theme-id') || 'blue'; } catch (_) { return 'blue'; }
     }
+    function getSavedLang() {
+      try { return localStorage.getItem('voyager-lang') || 'en'; } catch (_) { return 'en'; }
+    }
+    const HOST_I18N = {
+      en: {
+        navHome: 'Home', navLibrary: 'Library', navPairing: 'Pair Device', navSettings: 'Settings', navActivity: 'Activity',
+        recents: 'Recents', collapse: 'Collapse', searchPh: 'Search for games...',
+        settingsTitle: 'Host Settings',
+        langTitle: 'Language / Bahasa', langSub: 'Default English, supports Indonesia, Melayu & Japanese',
+        videoTitle: 'Basic Video Settings', videoSub: 'Target FPS (including Custom up to 240 fps), bitrate limit, and display mode',
+        fpsLabel: 'Default / Custom FPS (15-240)', modeLabel: 'Default Launch Mode', bitrateLabel: 'Max Bitrate Limit (ABR / Manual)',
+        themeTitle: 'App Theme Color', themeSub: 'Default Voyager Blue, customizable (online status dot follows theme)',
+        advTitle: 'Audio, Codec & Advanced Settings', advSub: 'Surround sound channels, encoder codec, full range 0-255, and HDR',
+        audioLabel: 'Surround Sound Configuration', codecLabel: 'Primary Video Codec', codecAuto: 'Automatic',
+        fullRangeLabel: 'Force Full Range Video (0-255, Experimental)',
+        hdrLabel: 'Enable HDR (Experimental, automatic SDR fallback when unsupported)',
+        idTitle: 'PC Identity & Network', idSub: 'Host name displayed on mobile and optional Cloud Relay URL',
+        hostNameLabel: 'Host Name', relayLabel: 'Optional Cloud Relay URL',
+        saveBtn: 'Save Settings', restoreBtn: 'Restore Monitors'
+      },
+      id: {
+        navHome: 'Beranda', navLibrary: 'Koleksi', navPairing: 'Hubungkan HP', navSettings: 'Pengaturan', navActivity: 'Aktivitas',
+        recents: 'Terbaru', collapse: 'Perkecil', searchPh: 'Cari game...',
+        settingsTitle: 'Pengaturan Host',
+        langTitle: 'Bahasa / Language', langSub: 'Default Inggris, tersedia Indonesia, Melayu & Jepang',
+        videoTitle: 'Pengaturan Dasar Video', videoSub: 'Target FPS (termasuk Custom hingga 240 fps), batas bitrate, dan mode layar',
+        fpsLabel: 'Default / Custom FPS (15-240)', modeLabel: 'Mode Peluncuran Default', bitrateLabel: 'Batas Kecepatan Bit Maksimal (ABR / Manual)',
+        themeTitle: 'Tema Warna Aplikasi', themeSub: 'Default Voyager Blue, bisa disesuaikan (dot status online ikut warna tema)',
+        advTitle: 'Audio, Codec & Pengaturan Lanjutan', advSub: 'Suara surround, pilihan codec encoder, full range 0-255, dan HDR',
+        audioLabel: 'Konfigurasi Suara Surround', codecLabel: 'Ganti Setelan Codec Utama', codecAuto: 'Otomatis',
+        fullRangeLabel: 'Paksa Full Range Video (0-255, Experimental)',
+        hdrLabel: 'Aktifkan HDR (Experimental, fallback otomatis ke SDR bila tidak didukung)',
+        idTitle: 'Identitas PC & Jaringan', idSub: 'Nama host PC yang tampil di HP dan URL Cloud Relay opsional',
+        hostNameLabel: 'Nama Host', relayLabel: 'URL Cloud Relay Opsional',
+        saveBtn: 'Simpan Pengaturan', restoreBtn: 'Pulihkan Monitor'
+      },
+      ms: {
+        navHome: 'Utama', navLibrary: 'Pustaka', navPairing: 'Paut Peranti', navSettings: 'Tetapan', navActivity: 'Aktiviti',
+        recents: 'Terkini', collapse: 'Kecilkan', searchPh: 'Cari permainan...',
+        settingsTitle: 'Tetapan Hos',
+        langTitle: 'Bahasa / Language', langSub: 'Lalai Inggeris, menyokong Indonesia, Melayu & Jepun',
+        videoTitle: 'Tetapan Asas Video', videoSub: 'Sasaran FPS (termasuk Tersuai hingga 240 fps), had bitrate dan mod paparan',
+        fpsLabel: 'FPS Lalai / Tersuai (15-240)', modeLabel: 'Mod Pelancaran Lalai', bitrateLabel: 'Had Bitrate Maksimum (ABR / Manual)',
+        themeTitle: 'Warna Tema Aplikasi', themeSub: 'Lalai Voyager Blue, boleh diubah suai (titik status ikut tema)',
+        advTitle: 'Audio, Codec & Tetapan Lanjutan', advSub: 'Saluran bunyi keliling, codec pengekod, julat penuh 0-255 dan HDR',
+        audioLabel: 'Konfigurasi Bunyi Keliling', codecLabel: 'Codec Video Utama', codecAuto: 'Automatik',
+        fullRangeLabel: 'Paksa Julat Penuh Video (0-255, Eksperimental)',
+        hdrLabel: 'Aktifkan HDR (Eksperimental, sandaran SDR automatik jika tidak disokong)',
+        idTitle: 'Identiti PC & Rangkaian', idSub: 'Nama hos dipapar di telefon dan URL Cloud Relay pilihan',
+        hostNameLabel: 'Nama Hos', relayLabel: 'URL Cloud Relay Pilihan',
+        saveBtn: 'Simpan Tetapan', restoreBtn: 'Pulih Monitor'
+      },
+      ja: {
+        navHome: 'ホーム', navLibrary: 'ライブラリ', navPairing: 'ペアリング', navSettings: '設定', navActivity: 'ログ',
+        recents: '履歴', collapse: '折りたたむ', searchPh: 'ゲームを検索...',
+        settingsTitle: 'ホスト設定',
+        langTitle: '言語 / Language', langSub: '初期値は英語（インドネシア語・マレー語・日本語に対応）',
+        videoTitle: '基本映像設定', videoSub: '目標FPS（最大240fpsカスタム）、ビットレート上限、表示モード',
+        fpsLabel: 'デフォルト / カスタムFPS (15-240)', modeLabel: '起動モード', bitrateLabel: '最大ビットレート上限 (ABR / 手動)',
+        themeTitle: 'テーマカラー', themeSub: '初期値はVoyager Blue（オンライン状態ドットにも反映）',
+        advTitle: 'オーディオ・コーデック・詳細設定', advSub: 'サラウンド設定、エンコーダーコーデック、フルレンジ 0-255、HDR',
+        audioLabel: 'サラウンド設定', codecLabel: '優先ビデオコーデック', codecAuto: '自動',
+        fullRangeLabel: 'フルレンジ映像を強制 (0-255, 実験的)',
+        hdrLabel: 'HDRを有効化 (実験的、非対応時は自動でSDRへフォールバック)',
+        idTitle: 'PC識別名 & ネットワーク', idSub: 'スマホに表示されるホスト名とオプションのCloud Relay URL',
+        hostNameLabel: 'ホスト名', relayLabel: 'Cloud Relay URL（任意）',
+        saveBtn: '設定を保存', restoreBtn: 'モニターを復元'
+      }
+    };
+    function tHost() {
+      return HOST_I18N[getSavedLang()] || HOST_I18N.en;
+    }
+    function applyHostLanguage(lang) {
+      try { localStorage.setItem('voyager-lang', lang); } catch (_) {}
+      const d = tHost();
+      const mapNav = { home: d.navHome, library: d.navLibrary, pairing: d.navPairing, settings: d.navSettings, logs: d.navActivity };
+      document.querySelectorAll('[data-nav]').forEach(btn => {
+        const span = btn.querySelector('.sb-hide');
+        if (span && mapNav[btn.dataset.nav]) span.textContent = mapNav[btn.dataset.nav];
+      });
+      const recLbl = document.querySelector('.sb-label span');
+      if (recLbl) recLbl.textContent = d.recents;
+      const colLbl = document.querySelector('#collapseBtn .sb-hide');
+      if (colLbl) colLbl.textContent = d.collapse;
+      const sIn = document.getElementById('searchInput');
+      if (sIn) sIn.placeholder = d.searchPh;
+    }
+    applyHostLanguage(getSavedLang());
+
     function applyThemeById(id) {
       const t = VOYAGER_THEMES.find(x => x.id === id) || VOYAGER_THEMES[0];
       const r = document.documentElement.style;
@@ -1511,6 +1600,8 @@
 
     function renderSettings(root) {
       updateHeroBanner(null);
+      const d = tHost();
+      const curLang = getSavedLang();
       const s = state.status;
       const ss = s?.stream_settings || {
         default_fps: 60,
@@ -1525,20 +1616,32 @@
       const el = document.createElement('div');
       el.style.maxWidth = '820px';
       el.innerHTML = `
-        <h1 class="section-title" style="margin-bottom:14px;">Host Settings</h1>
+        <h1 class="section-title" style="margin-bottom:14px;">${d.settingsTitle}</h1>
         <form id="settingsForm" style="display:flex;flex-direction:column;gap:16px;">
+          <div class="card" style="display:flex;flex-direction:column;gap:12px;">
+            <div>
+              <div style="font-size:15px;font-weight:700;color:#fff;">${d.langTitle}</div>
+              <div style="font-size:12px;color:#A3A8B5;">${d.langSub}</div>
+            </div>
+            <div style="display:flex;flex-wrap:wrap;gap:8px;">
+              ${[['en','English'],['id','Indonesia'],['ms','Melayu'],['ja','日本語']].map(([code, lbl]) => `
+                <button type="button" data-lang-code="${code}" class="btn-ghost" style="border-radius:999px;padding:7px 14px;${curLang === code ? 'border-color:var(--accent);background:color-mix(in srgb, var(--play) 25%, transparent);color:var(--accent);' : ''}">${lbl}</button>
+              `).join('')}
+            </div>
+          </div>
+
           <div class="card" style="display:flex;flex-direction:column;gap:14px;">
             <div>
-              <div style="font-size:15px;font-weight:700;color:#fff;">Pengaturan Dasar Video</div>
-              <div style="font-size:12px;color:#A3A8B5;">Target FPS (termasuk Custom hingga 240 fps), batas bitrate, dan mode layar</div>
+              <div style="font-size:15px;font-weight:700;color:#fff;">${d.videoTitle}</div>
+              <div style="font-size:12px;color:#A3A8B5;">${d.videoSub}</div>
             </div>
             <div class="form-grid">
               <div class="field">
-                <label for="fpsIn">Default / Custom FPS (15-240)</label>
+                <label for="fpsIn">${d.fpsLabel}</label>
                 <input id="fpsIn" type="number" min="15" max="240" step="1" value="${ss.default_fps || 60}" />
               </div>
               <div class="field">
-                <label for="modeIn">Default Launch Mode</label>
+                <label for="modeIn">${d.modeLabel}</label>
                 <select id="modeIn">
                   <option value="PrivateMonitorOff" ${ss.default_mode === 'PrivateMonitorOff' ? 'selected' : ''}>Private (Monitor Off)</option>
                   <option value="GhostBackground" ${ss.default_mode === 'GhostBackground' ? 'selected' : ''}>Ghost Background</option>
@@ -1548,7 +1651,7 @@
             </div>
             <div class="field">
               <div style="display:flex;justify-content:space-between;align-items:center;">
-                <label for="bitrateRange">Batas Kecepatan Bit Maksimal (ABR / Manual)</label>
+                <label for="bitrateRange">${d.bitrateLabel}</label>
                 <span id="bitrateLabel" style="font-size:13px;font-weight:700;color:var(--accent);">${curMbps} Mbps (${curMbps * 1000} kbps)</span>
               </div>
               <input id="bitrateRange" type="range" min="1" max="100" step="1" value="${curMbps}" style="accent-color:var(--play);width:100%;" />
@@ -1557,8 +1660,8 @@
 
           <div class="card" style="display:flex;flex-direction:column;gap:12px;">
             <div>
-              <div style="font-size:15px;font-weight:700;color:#fff;">Tema Warna Aplikasi</div>
-              <div style="font-size:12px;color:#A3A8B5;">Default Voyager Blue, bisa disesuaikan (dot status online ikut warna tema)</div>
+              <div style="font-size:15px;font-weight:700;color:#fff;">${d.themeTitle}</div>
+              <div style="font-size:12px;color:#A3A8B5;">${d.themeSub}</div>
             </div>
             <div id="themeSwatchRow" style="display:flex;flex-wrap:wrap;gap:8px;">
               ${VOYAGER_THEMES.map(t => `
@@ -1572,12 +1675,12 @@
 
           <div class="card" style="display:flex;flex-direction:column;gap:14px;">
             <div>
-              <div style="font-size:15px;font-weight:700;color:#fff;">Audio, Codec & Pengaturan Lanjutan</div>
-              <div style="font-size:12px;color:#A3A8B5;">Suara surround, pilihan codec encoder, full range 0-255, dan HDR</div>
+              <div style="font-size:15px;font-weight:700;color:#fff;">${d.advTitle}</div>
+              <div style="font-size:12px;color:#A3A8B5;">${d.advSub}</div>
             </div>
             <div class="form-grid">
               <div class="field">
-                <label for="audioChIn">Konfigurasi Suara Surround</label>
+                <label for="audioChIn">${d.audioLabel}</label>
                 <select id="audioChIn">
                   <option value="2" ${(ss.audio_channels || 2) === 2 ? 'selected' : ''}>Stereo (2.0)</option>
                   <option value="6" ${ss.audio_channels === 6 ? 'selected' : ''}>5.1 Surround</option>
@@ -1585,9 +1688,9 @@
                 </select>
               </div>
               <div class="field">
-                <label for="codecIn">Ganti Setelan Codec Utama</label>
+                <label for="codecIn">${d.codecLabel}</label>
                 <select id="codecIn">
-                  <option value="auto" ${(ss.preferred_codec || 'auto') === 'auto' ? 'selected' : ''}>Otomatis</option>
+                  <option value="auto" ${(ss.preferred_codec || 'auto') === 'auto' ? 'selected' : ''}>${d.codecAuto}</option>
                   <option value="h264" ${ss.preferred_codec === 'h264' ? 'selected' : ''}>H.264 (AVC)</option>
                   <option value="hevc" ${ss.preferred_codec === 'hevc' ? 'selected' : ''}>HEVC (H.265)</option>
                   <option value="jpeg" ${ss.preferred_codec === 'jpeg' ? 'selected' : ''}>JPEG Fallback</option>
@@ -1595,33 +1698,33 @@
               </div>
             </div>
             <label style="display:flex;align-items:center;gap:10px;cursor:pointer;font-size:13px;color:#fff;">
-              <input id="fullRangeIn" type="checkbox" ${ss.force_full_range ? 'checked' : ''} style="width:18px;height:18px;accent-color:#0E7C5A;" />
-              <span>Paksa Full Range Video (0-255, Experimental)</span>
+              <input id="fullRangeIn" type="checkbox" ${ss.force_full_range ? 'checked' : ''} style="width:18px;height:18px;accent-color:var(--play);" />
+              <span>${d.fullRangeLabel}</span>
             </label>
             <label style="display:flex;align-items:center;gap:10px;cursor:pointer;font-size:13px;color:#fff;">
-              <input id="hdrIn" type="checkbox" ${ss.enable_hdr ? 'checked' : ''} style="width:18px;height:18px;accent-color:#0E7C5A;" />
-              <span>Aktifkan HDR (Experimental, fallback otomatis ke SDR bila tidak didukung)</span>
+              <input id="hdrIn" type="checkbox" ${ss.enable_hdr ? 'checked' : ''} style="width:18px;height:18px;accent-color:var(--play);" />
+              <span>${d.hdrLabel}</span>
             </label>
           </div>
 
           <div class="card" style="display:flex;flex-direction:column;gap:14px;">
             <div>
-              <div style="font-size:15px;font-weight:700;color:#fff;">Identitas PC & Jaringan</div>
-              <div style="font-size:12px;color:#A3A8B5;">Nama host PC yang tampil di HP dan URL Cloud Relay opsional</div>
+              <div style="font-size:15px;font-weight:700;color:#fff;">${d.idTitle}</div>
+              <div style="font-size:12px;color:#A3A8B5;">${d.idSub}</div>
             </div>
             <div class="form-grid">
               <div class="field">
-                <label for="hostNameIn">Host Name</label>
+                <label for="hostNameIn">${d.hostNameLabel}</label>
                 <input id="hostNameIn" type="text" required maxlength="64" value="${esc(s?.host_name || '')}" />
               </div>
               <div class="field">
-                <label for="relayIn">Optional Cloud Relay URL</label>
+                <label for="relayIn">${d.relayLabel}</label>
                 <input id="relayIn" type="text" placeholder="wss://your-relay.example.com" value="${esc(s?.relay_url || '')}" />
               </div>
             </div>
             <div style="display:flex;gap:10px;flex-wrap:wrap;">
-              <button type="submit" class="btn-play">Save Settings</button>
-              <button type="button" class="btn-ghost" onclick="restoreDisplays()">Restore Monitors</button>
+              <button type="submit" class="btn-play">${d.saveBtn}</button>
+              <button type="button" class="btn-ghost" onclick="restoreDisplays()">${d.restoreBtn}</button>
             </div>
           </div>
         </form>
@@ -1633,6 +1736,12 @@
         const m = Number(rangeEl.value);
         labelEl.textContent = `${m} Mbps (${m * 1000} kbps)`;
       };
+      document.querySelectorAll('[data-lang-code]').forEach(btn => {
+        btn.onclick = () => {
+          applyHostLanguage(btn.dataset.langCode);
+          renderSettings(root);
+        };
+      });
       document.querySelectorAll('[data-theme-id]').forEach(btn => {
         btn.onclick = () => {
           applyThemeById(btn.dataset.themeId);

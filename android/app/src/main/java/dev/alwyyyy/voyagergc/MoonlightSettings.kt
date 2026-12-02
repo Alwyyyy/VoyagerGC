@@ -25,7 +25,11 @@ import kotlin.math.roundToInt
  * Complete Moonlight-style settings state persisted automatically in SharedPreferences.
  */
 data class MoonlightSettingsState(
-    // 1. Pengaturan Dasar
+    // 0. Language & Theme
+    val languageCode: String = "en", // en (default), id, ms, ja
+    val themeId: String = "blue", // blue (default), emerald, violet, cyan, crimson, amber, rose
+
+    // 1. Basic Settings
     val resPreset: String = "720p", // auto, 360p, 720p, 1080p, 1440p, 4k, phone, custom
     val customWidth: String = "1920",
     val customHeight: String = "1080",
@@ -36,11 +40,11 @@ data class MoonlightSettingsState(
     val framePacing: FramePacingMode = FramePacingMode.MIN_LATENCY,
     val stretchToFullscreen: Boolean = false,
 
-    // 2. Pengaturan Audio
+    // 2. Audio Settings
     val surroundChannels: Int = 2, // 2 = Stereo, 6 = 5.1, 8 = 7.1
     val enableSystemEqualizer: Boolean = false,
 
-    // 3. Setelan Gamepad
+    // 3. Gamepad Settings
     val deadzonePct: Int = 8,
     val autoDetectGamepad: Boolean = true,
     val usbXboxDriverEnabled: Boolean = false,
@@ -54,19 +58,23 @@ data class MoonlightSettingsState(
     val emulateMotionWithPhoneGyro: Boolean = false,
     val gyroSensitivity: Float = 1.0f,
 
-    // 4. Pengaturan Masukan
+    // 4. Input Settings
     val touchscreenAsTrackpad: Boolean = true,
     val enableMouseBackForward: Boolean = true,
     val remoteDesktopMouseMode: Boolean = false,
 
-    // 5. Pengaturan Kontrol di Layar
+    // 5. On-Screen Controls & Auto-Sprint
     val showOnScreenControls: Boolean = true,
     val onScreenHaptic: Boolean = true,
     val onlyL3R3: Boolean = false,
     val showGuideButton: Boolean = false,
     val cameraSensitivity: Float = 1.0f,
+    val autoSprintEnabled: Boolean = false,
+    val autoSprintMode: String = "popup_lock", // popup_lock (PUBG drag up), threshold (forward push)
+    val autoSprintButton: String = "L3", // L3, LB, RB, LT, RT, B, A, X, Y
+    val autoSprintBehavior: String = "hold", // hold, pulse
 
-    // 6. Pengaturan Lanjutan
+    // 6. Advanced Settings
     val unlockAllFps: Boolean = false,
     val allowRefreshRateDrop: Boolean = false,
     val disableWarnings: Boolean = false,
@@ -75,10 +83,9 @@ data class MoonlightSettingsState(
     val forceFullRange: Boolean = false,
     val showPerfStats: Boolean = true,
     val showPostStreamLatency: Boolean = true,
-
-    // 7. Tema Warna Aplikasi
-    val themeId: String = "blue", // blue, emerald, violet, crimson, amber, cyan, rose
 ) {
+    fun strings(): VoyagerStrings = stringsFor(AppLanguage.fromCode(languageCode))
+
     fun toGamepadConfig(): GamepadConfig = GamepadConfig(
         deadzonePct = deadzonePct.coerceIn(1, 30),
         autoDetectGamepad = autoDetectGamepad,
@@ -141,6 +148,8 @@ data class MoonlightSettingsState(
 
     fun save(prefs: SharedPreferences) {
         prefs.edit()
+            .putString("ml_lang_code", languageCode)
+            .putString("ml_theme_id", themeId)
             .putString("ml_res_preset", resPreset)
             .putString("ml_custom_w", customWidth)
             .putString("ml_custom_h", customHeight)
@@ -172,6 +181,10 @@ data class MoonlightSettingsState(
             .putBoolean("ml_only_l3r3", onlyL3R3)
             .putBoolean("ml_show_guide", showGuideButton)
             .putFloat("ml_cam_sens", cameraSensitivity.coerceIn(0.3f, 3.0f))
+            .putBoolean("ml_auto_sprint_on", autoSprintEnabled)
+            .putString("ml_auto_sprint_mode", autoSprintMode)
+            .putString("ml_auto_sprint_btn", autoSprintButton)
+            .putString("ml_auto_sprint_behavior", autoSprintBehavior)
             .putBoolean("ml_unlock_fps", unlockAllFps)
             .putBoolean("ml_allow_hz_drop", allowRefreshRateDrop)
             .putBoolean("ml_disable_warnings", disableWarnings)
@@ -180,7 +193,6 @@ data class MoonlightSettingsState(
             .putBoolean("ml_force_full_range", forceFullRange)
             .putBoolean("ml_show_perf_stats", showPerfStats)
             .putBoolean("ml_show_post_latency", showPostStreamLatency)
-            .putString("ml_theme_id", themeId)
             .apply()
     }
 
@@ -200,6 +212,8 @@ data class MoonlightSettingsState(
             val pacing = runCatching { FramePacingMode.valueOf(pacingName) }
                 .getOrDefault(FramePacingMode.MIN_LATENCY)
             return MoonlightSettingsState(
+                languageCode = prefs.getString("ml_lang_code", "en") ?: "en",
+                themeId = prefs.getString("ml_theme_id", "blue") ?: "blue",
                 resPreset = prefs.getString("ml_res_preset", "720p") ?: "720p",
                 customWidth = prefs.getString("ml_custom_w", "1920") ?: "1920",
                 customHeight = prefs.getString("ml_custom_h", "1080") ?: "1080",
@@ -231,6 +245,10 @@ data class MoonlightSettingsState(
                 onlyL3R3 = prefs.getBoolean("ml_only_l3r3", false),
                 showGuideButton = prefs.getBoolean("ml_show_guide", false),
                 cameraSensitivity = prefs.getFloat("ml_cam_sens", 1.0f).coerceIn(0.3f, 3.0f),
+                autoSprintEnabled = prefs.getBoolean("ml_auto_sprint_on", false),
+                autoSprintMode = prefs.getString("ml_auto_sprint_mode", "popup_lock") ?: "popup_lock",
+                autoSprintButton = prefs.getString("ml_auto_sprint_btn", "L3") ?: "L3",
+                autoSprintBehavior = prefs.getString("ml_auto_sprint_behavior", "hold") ?: "hold",
                 unlockAllFps = prefs.getBoolean("ml_unlock_fps", false),
                 allowRefreshRateDrop = prefs.getBoolean("ml_allow_hz_drop", false),
                 disableWarnings = prefs.getBoolean("ml_disable_warnings", false),
@@ -239,7 +257,6 @@ data class MoonlightSettingsState(
                 forceFullRange = prefs.getBoolean("ml_force_full_range", false),
                 showPerfStats = prefs.getBoolean("ml_show_perf_stats", true),
                 showPostStreamLatency = prefs.getBoolean("ml_show_post_latency", true),
-                themeId = prefs.getString("ml_theme_id", "blue") ?: "blue",
             )
         }
     }
@@ -266,14 +283,8 @@ val VOYAGER_THEMES = listOf(
 fun resolveVoyagerTheme(themeId: String): VoyagerThemeColors =
     VOYAGER_THEMES.firstOrNull { it.id == themeId } ?: VOYAGER_THEMES.first()
 
-private enum class SettingsCategory(val label: String) {
-    ALL("Semua"),
-    BASIC("Dasar"),
-    AUDIO("Audio"),
-    GAMEPAD("Gamepad"),
-    INPUT("Masukan"),
-    ONSCREEN("Kontrol Layar"),
-    ADVANCED("Lanjutan"),
+private enum class SettingsCategory {
+    ALL, BASIC, AUDIO, GAMEPAD, INPUT, ONSCREEN, ADVANCED
 }
 
 @Composable
@@ -292,6 +303,7 @@ fun MoonlightSettingsSection(
     accent: Color,
     muted: Color,
 ) {
+    val s = settings.strings()
     var selectedCategory by remember { mutableStateOf(SettingsCategory.ALL) }
 
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -303,19 +315,19 @@ fun MoonlightSettingsSection(
         ) {
             Column {
                 Text(
-                    text = "Pengaturan Stream",
+                    text = s.settingsTitle,
                     color = Color.White,
                     fontSize = 20.sp,
                     fontWeight = FontWeight.ExtraBold,
                 )
                 Text(
-                    text = "Panel ${panelHz}Hz · ${if (decoderCaps.supportsHevc) "HEVC + H.264" else "H.264"} · Tersimpan otomatis",
+                    text = "Panel ${panelHz}Hz · ${if (decoderCaps.supportsHevc) "HEVC + H.264" else "H.264"} · ${s.autoSavedNote}",
                     color = muted,
                     fontSize = 12.sp,
                 )
             }
             TextButton(onClick = onResetDefaults) {
-                Text("Reset Default", color = accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Text(s.resetDefault, color = accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
             }
         }
 
@@ -326,6 +338,15 @@ fun MoonlightSettingsSection(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             SettingsCategory.entries.forEach { cat ->
+                val catLabel = when (cat) {
+                    SettingsCategory.ALL -> s.catAll
+                    SettingsCategory.BASIC -> s.catBasic
+                    SettingsCategory.AUDIO -> s.catAudio
+                    SettingsCategory.GAMEPAD -> s.catGamepad
+                    SettingsCategory.INPUT -> s.catInput
+                    SettingsCategory.ONSCREEN -> s.catOnScreen
+                    SettingsCategory.ADVANCED -> s.catAdvanced
+                }
                 val active = selectedCategory == cat
                 Box(
                     modifier = Modifier
@@ -338,7 +359,7 @@ fun MoonlightSettingsSection(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = cat.label,
+                        text = catLabel,
                         color = if (active) Color(0xFF151619) else Color.White,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
@@ -347,11 +368,29 @@ fun MoonlightSettingsSection(
             }
         }
 
-        // 0. TEMA WARNA APLIKASI (selalu tampil di Semua atau Dasar)
+        // 0. LANGUAGE & THEME COLOR (visible in All & Basic)
         if (selectedCategory == SettingsCategory.ALL || selectedCategory == SettingsCategory.BASIC) {
             SettingsCard(
-                title = "Tema Warna Aplikasi",
-                subtitle = "Default Voyager Blue, bisa diganti sesuai selera (dot online ikut berubah)",
+                title = s.languageTitle,
+                subtitle = s.languageSubtitle,
+                surface = surface,
+                border = border,
+                muted = muted,
+            ) {
+                ChipRowSelector(
+                    options = AppLanguage.entries.map { it.code to it.nativeName },
+                    selectedKey = settings.languageCode,
+                    surfaceElevated = surfaceElevated,
+                    border = border,
+                    playGreen = playGreen,
+                    accent = accent,
+                    onSelect = { onChange(settings.copy(languageCode = it)) },
+                )
+            }
+
+            SettingsCard(
+                title = s.themeTitle,
+                subtitle = s.themeSubtitle,
                 surface = surface,
                 border = border,
                 muted = muted,
@@ -395,17 +434,16 @@ fun MoonlightSettingsSection(
             }
         }
 
-        // 1. PENGATURAN DASAR
+        // 1. BASIC SETTINGS
         if (selectedCategory == SettingsCategory.ALL || selectedCategory == SettingsCategory.BASIC) {
             SettingsCard(
-                title = "Pengaturan Dasar",
-                subtitle = "Resolusi, FPS, bitrate, frame pacing, dan rasio layar",
+                title = s.basicTitle,
+                subtitle = s.basicSubtitle,
                 surface = surface,
                 border = border,
                 muted = muted,
             ) {
-                // Resolusi video
-                Text("Resolusi video", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                Text(s.videoRes, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                 val resOptions = listOf(
                     "auto" to "Auto",
                     "360p" to "360p",
@@ -413,8 +451,8 @@ fun MoonlightSettingsSection(
                     "1080p" to "1080p",
                     "1440p" to "1440p",
                     "4k" to "4K",
-                    "phone" to "Layar HP",
-                    "custom" to "Custom",
+                    "phone" to s.phoneDisplayLabel,
+                    "custom" to s.customLabel,
                 )
                 ChipRowSelector(
                     options = resOptions,
@@ -438,7 +476,7 @@ fun MoonlightSettingsSection(
                             onValueChange = { txt ->
                                 onChange(settings.copy(customWidth = txt.filter(Char::isDigit).take(4)))
                             },
-                            label = { Text("Lebar (px)") },
+                            label = { Text(s.widthPx) },
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             modifier = Modifier.weight(1f),
@@ -448,7 +486,7 @@ fun MoonlightSettingsSection(
                             onValueChange = { txt ->
                                 onChange(settings.copy(customHeight = txt.filter(Char::isDigit).take(4)))
                             },
-                            label = { Text("Tinggi (px)") },
+                            label = { Text(s.heightPx) },
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             modifier = Modifier.weight(1f),
@@ -458,9 +496,9 @@ fun MoonlightSettingsSection(
                         text = if (valid) {
                             val ew = (wVal!! and 1.inv()).coerceIn(320, 3840)
                             val eh = (hVal!! and 1.inv()).coerceIn(180, 2160)
-                            "Resolusi custom aktif: ${ew} x ${eh}"
+                            "${ew} x ${eh}"
                         } else {
-                            "Masukkan lebar 320-3840 dan tinggi 180-2160"
+                            "320-3840 x 180-2160"
                         },
                         color = if (valid) accent else Color(0xFFF59E0B),
                         fontSize = 12.sp,
@@ -469,10 +507,9 @@ fun MoonlightSettingsSection(
 
                 HorizontalDivider(color = border)
 
-                // Kecepatan bingkai video
                 val maxFpsCap = if (settings.unlockAllFps) 240 else panelHz.coerceIn(60, 120)
                 Text(
-                    text = "Kecepatan bingkai video (Maks ${maxFpsCap} fps)",
+                    text = "${s.videoFps} (Max ${maxFpsCap} fps)",
                     color = Color.White,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -487,7 +524,7 @@ fun MoonlightSettingsSection(
                         add("144" to "144 fps")
                         add("240" to "240 fps")
                     }
-                    add("custom" to "Custom FPS")
+                    add("custom" to "${s.customLabel} FPS")
                 }
                 ChipRowSelector(
                     options = fpsOptions,
@@ -506,17 +543,13 @@ fun MoonlightSettingsSection(
                         onValueChange = { txt ->
                             onChange(settings.copy(customFps = txt.filter(Char::isDigit).take(3)))
                         },
-                        label = { Text("Custom FPS (15-$maxFpsCap)") },
+                        label = { Text("${s.customLabel} FPS (15-$maxFpsCap)") },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Text(
-                        text = if (fpsValid) {
-                            "Target FPS custom: ${fpsNum} fps"
-                        } else {
-                            "Masukkan angka 15 sampai $maxFpsCap (aktifkan Buka Kunci FPS untuk hingga 240)"
-                        },
+                        text = if (fpsValid) "${fpsNum} fps" else "15 - $maxFpsCap",
                         color = if (fpsValid) accent else Color(0xFFF59E0B),
                         fontSize = 12.sp,
                     )
@@ -524,10 +557,9 @@ fun MoonlightSettingsSection(
 
                 HorizontalDivider(color = border)
 
-                // Kecepatan bit video
                 SettingsToggleRow(
-                    title = "Kecepatan bit otomatis (Dynamic ABR)",
-                    subtitle = "Sesuaikan bitrate otomatis mengikuti kondisi jaringan",
+                    title = s.autoBitrateTitle,
+                    subtitle = s.autoBitrateSub,
                     checked = settings.autoBitrate,
                     muted = muted,
                     accent = accent,
@@ -542,9 +574,9 @@ fun MoonlightSettingsSection(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("Kecepatan bit video (Manual)", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        Text(s.manualBitrateTitle, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                         Text(
-                            text = "${String.format("%.1f", mbps)} Mbps ($kbps kbps)",
+                            text = "${String.format(java.util.Locale.US, "%.1f", mbps)} Mbps ($kbps kbps)",
                             color = accent,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold,
@@ -578,13 +610,12 @@ fun MoonlightSettingsSection(
 
                 HorizontalDivider(color = border)
 
-                // Video frame pacing
-                Text("Video frame pacing", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                Text(s.framePacingTitle, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                 val pacingOptions = listOf(
-                    FramePacingMode.MIN_LATENCY to ("Latency Terendah (Raw)" to "Render langsung tanpa tunggu VSync, delay terkecil"),
-                    FramePacingMode.BALANCED to ("Seimbang (Balanced)" to "Keseimbangan stabil antara kelancaran & respons cepat"),
-                    FramePacingMode.PREFER_SMOOTHNESS_VSYNC to ("Utamakan Kehalusan (VSync)" to "Sinkronisasi Choreographer VSync untuk gerakan mulus"),
-                    FramePacingMode.CAP_TO_FPS to ("Batasi Sesuai FPS" to "Tahan ritme tampilan sesuai target frame rate"),
+                    FramePacingMode.MIN_LATENCY to (s.pacingRaw to s.pacingRawSub),
+                    FramePacingMode.BALANCED to (s.pacingBalanced to s.pacingBalancedSub),
+                    FramePacingMode.PREFER_SMOOTHNESS_VSYNC to (s.pacingVsync to s.pacingVsyncSub),
+                    FramePacingMode.CAP_TO_FPS to (s.pacingCap to s.pacingCapSub),
                 )
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     pacingOptions.forEach { (mode, info) ->
@@ -609,10 +640,9 @@ fun MoonlightSettingsSection(
 
                 HorizontalDivider(color = border)
 
-                // Regangkan video ke layar penuh
                 SettingsToggleRow(
-                    title = "Regangkan video ke layar penuh",
-                    subtitle = "Rentangkan gambar memenuhi seluruh tepi layar HP tanpa letterboxing",
+                    title = s.stretchFullscreenTitle,
+                    subtitle = s.stretchFullscreenSub,
                     checked = settings.stretchToFullscreen,
                     muted = muted,
                     accent = accent,
@@ -622,16 +652,16 @@ fun MoonlightSettingsSection(
             }
         }
 
-        // 2. PENGATURAN AUDIO
+        // 2. AUDIO SETTINGS
         if (selectedCategory == SettingsCategory.ALL || selectedCategory == SettingsCategory.AUDIO) {
             SettingsCard(
-                title = "Pengaturan Audio",
-                subtitle = "Konfigurasi kanal suara surround dan equalizer sistem",
+                title = s.audioTitle,
+                subtitle = s.audioSubtitle,
                 surface = surface,
                 border = border,
                 muted = muted,
             ) {
-                Text("Konfigurasi suara surround", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                Text(s.surroundTitle, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                 ChipRowSelector(
                     options = listOf(
                         "2" to "Stereo (2.0)",
@@ -649,8 +679,8 @@ fun MoonlightSettingsSection(
                 )
                 HorizontalDivider(color = border)
                 SettingsToggleRow(
-                    title = "Aktifkan dukungan equalizer sistem",
-                    subtitle = "Izinkan Dolby Atmos atau equalizer bawaan Android memproses audio game",
+                    title = s.systemEqTitle,
+                    subtitle = s.systemEqSub,
                     checked = settings.enableSystemEqualizer,
                     muted = muted,
                     accent = accent,
@@ -660,26 +690,25 @@ fun MoonlightSettingsSection(
             }
         }
 
-        // 3. SETELAN GAMEPAD
+        // 3. GAMEPAD SETTINGS
         if (selectedCategory == SettingsCategory.ALL || selectedCategory == SettingsCategory.GAMEPAD) {
             SettingsCard(
-                title = "Setelan Gamepad",
+                title = s.gamepadTitle,
                 subtitle = if (detectedGamepadCount > 0) {
-                    "$detectedGamepadCount gamepad fisik terdeteksi"
+                    "$detectedGamepadCount gamepad"
                 } else {
-                    "Kalibrasi stik analog, driver USB, mouse emulasi, rumble & gyro"
+                    s.gamepadSubtitleDefault
                 },
                 surface = surface,
                 border = border,
                 muted = muted,
             ) {
-                // Deadzone slider
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("Sesuaikan zona mati stik analog", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Text(s.deadzoneTitle, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                     Text("${settings.deadzonePct}%", color = accent, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                 }
                 Slider(
@@ -695,100 +724,41 @@ fun MoonlightSettingsSection(
                 )
 
                 HorizontalDivider(color = border)
-                SettingsToggleRow(
-                    title = "Deteksi kehadiran gamepad otomatis",
-                    subtitle = "Pantau kontroler Bluetooth/USB yang tersambung secara otomatis",
-                    checked = settings.autoDetectGamepad,
-                    muted = muted,
-                    accent = accent,
-                    playGreen = playGreen,
-                    onCheckedChange = { onChange(settings.copy(autoDetectGamepad = it)) },
-                )
-                SettingsToggleRow(
-                    title = "Xbox 360/One driver gamepad USB",
-                    subtitle = "Aktifkan rute driver USB OTG khusus untuk stik Xbox kabel",
-                    checked = settings.usbXboxDriverEnabled,
-                    muted = muted,
-                    accent = accent,
-                    playGreen = playGreen,
-                    onCheckedChange = { onChange(settings.copy(usbXboxDriverEnabled = it)) },
-                )
-                SettingsToggleRow(
-                    title = "Ganti dukungan gamepad Xbox asli",
-                    subtitle = "Timpa driver bawaan Android jika stik USB sudah dikenali sistem",
-                    checked = settings.overrideNativeXbox,
-                    muted = muted,
-                    accent = accent,
-                    playGreen = playGreen,
-                    onCheckedChange = { onChange(settings.copy(overrideNativeXbox = it)) },
-                )
-                SettingsToggleRow(
-                    title = "Emulasi mouse melalui gamepad",
-                    subtitle = "Tahan tombol Start 1.5 detik untuk kendalikan kursor dengan stik",
-                    checked = settings.gamepadMouseEmulation,
-                    muted = muted,
-                    accent = accent,
-                    playGreen = playGreen,
-                    onCheckedChange = { onChange(settings.copy(gamepadMouseEmulation = it)) },
-                )
-                SettingsToggleRow(
-                    title = "Use an analog stick to scroll",
-                    subtitle = "Gunakan stik kanan untuk menggulir halaman saat mode mouse aktif",
-                    checked = settings.analogStickScroll,
-                    muted = muted,
-                    accent = accent,
-                    playGreen = playGreen,
-                    onCheckedChange = { onChange(settings.copy(analogStickScroll = it)) },
-                )
-                SettingsToggleRow(
-                    title = "Meniru dukungan gemuruh dengan getaran",
-                    subtitle = "Teruskan sinyal rumble Xbox dari PC menjadi getaran motor HP",
-                    checked = settings.emulateRumbleWithPhoneVibration,
-                    muted = muted,
-                    accent = accent,
-                    playGreen = playGreen,
-                    onCheckedChange = { onChange(settings.copy(emulateRumbleWithPhoneVibration = it)) },
-                )
-                SettingsToggleRow(
-                    title = "Balikkan tombol wajah",
-                    subtitle = "Tukar tata letak A dengan B serta X dengan Y (gaya Nintendo)",
-                    checked = settings.swapFaceButtons,
-                    muted = muted,
-                    accent = accent,
-                    playGreen = playGreen,
-                    onCheckedChange = { onChange(settings.copy(swapFaceButtons = it)) },
-                )
-                SettingsToggleRow(
-                    title = "Selalu kendalikan mouse dengan touchpad",
-                    subtitle = "Gunakan touchpad kontroler DualShock/DualSense sebagai trackpad mouse",
-                    checked = settings.touchpadAsMouse,
-                    muted = muted,
-                    accent = accent,
-                    playGreen = playGreen,
-                    onCheckedChange = { onChange(settings.copy(touchpadAsMouse = it)) },
-                )
-                SettingsToggleRow(
-                    title = "Perbolehkan penggunaan sensor motion gamepad",
-                    subtitle = "Baca sensor gyroscope kontroler untuk bidikan atau arah kursor",
-                    checked = settings.enableMotionSensors,
-                    muted = muted,
-                    accent = accent,
-                    playGreen = playGreen,
-                    onCheckedChange = { onChange(settings.copy(enableMotionSensors = it)) },
-                )
-                SettingsToggleRow(
-                    title = "Emulasikan dukungan sensor motion gamepad",
-                    subtitle = "Gunakan gyroscope bawaan HP bila kontroler tidak memiliki sensor gerak (default OFF)",
-                    checked = settings.emulateMotionWithPhoneGyro,
-                    muted = muted,
-                    accent = accent,
-                    playGreen = playGreen,
-                    onCheckedChange = { onChange(settings.copy(emulateMotionWithPhoneGyro = it)) },
-                )
+                SettingsToggleRow(s.autoDetectPadTitle, s.autoDetectPadSub, settings.autoDetectGamepad, muted, accent, playGreen) {
+                    onChange(settings.copy(autoDetectGamepad = it))
+                }
+                SettingsToggleRow(s.usbXboxTitle, s.usbXboxSub, settings.usbXboxDriverEnabled, muted, accent, playGreen) {
+                    onChange(settings.copy(usbXboxDriverEnabled = it))
+                }
+                SettingsToggleRow(s.overrideXboxTitle, s.overrideXboxSub, settings.overrideNativeXbox, muted, accent, playGreen) {
+                    onChange(settings.copy(overrideNativeXbox = it))
+                }
+                SettingsToggleRow(s.padMouseEmuTitle, s.padMouseEmuSub, settings.gamepadMouseEmulation, muted, accent, playGreen) {
+                    onChange(settings.copy(gamepadMouseEmulation = it))
+                }
+                SettingsToggleRow(s.stickScrollTitle, s.stickScrollSub, settings.analogStickScroll, muted, accent, playGreen) {
+                    onChange(settings.copy(analogStickScroll = it))
+                }
+                SettingsToggleRow(s.rumbleVibeTitle, s.rumbleVibeSub, settings.emulateRumbleWithPhoneVibration, muted, accent, playGreen) {
+                    onChange(settings.copy(emulateRumbleWithPhoneVibration = it))
+                }
+                SettingsToggleRow(s.swapAbxyTitle, s.swapAbxySub, settings.swapFaceButtons, muted, accent, playGreen) {
+                    onChange(settings.copy(swapFaceButtons = it))
+                }
+                SettingsToggleRow(s.touchpadMouseTitle, s.touchpadMouseSub, settings.touchpadAsMouse, muted, accent, playGreen) {
+                    onChange(settings.copy(touchpadAsMouse = it))
+                }
+                SettingsToggleRow(s.motionSensorsTitle, s.motionSensorsSub, settings.enableMotionSensors, muted, accent, playGreen) {
+                    onChange(settings.copy(enableMotionSensors = it))
+                }
+                SettingsToggleRow(s.emulateMotionTitle, s.emulateMotionSub, settings.emulateMotionWithPhoneGyro, muted, accent, playGreen) {
+                    onChange(settings.copy(emulateMotionWithPhoneGyro = it))
+                }
                 HorizontalDivider(color = border)
                 SensitivityControlBlock(
-                    title = "Sensitivitas Gyro",
+                    title = s.gyroSensTitle,
                     value = settings.gyroSensitivity,
+                    s = s,
                     surfaceElevated = surfaceElevated,
                     border = border,
                     playGreen = playGreen,
@@ -798,108 +768,139 @@ fun MoonlightSettingsSection(
             }
         }
 
-        // 4. PENGATURAN MASUKAN
+        // 4. INPUT SETTINGS
         if (selectedCategory == SettingsCategory.ALL || selectedCategory == SettingsCategory.INPUT) {
             SettingsCard(
-                title = "Pengaturan Masukan",
-                subtitle = "Perilaku layar sentuh dan tombol tambahan mouse",
+                title = s.inputTitle,
+                subtitle = s.inputSubtitle,
                 surface = surface,
                 border = border,
                 muted = muted,
             ) {
-                SettingsToggleRow(
-                    title = "Gunakan layar sentuh sebagai trackpad",
-                    subtitle = "Geser 1 jari gerakkan kursor relatif, ketuk klik kiri, 2 jari klik kanan/scroll",
-                    checked = settings.touchscreenAsTrackpad,
-                    muted = muted,
-                    accent = accent,
-                    playGreen = playGreen,
-                    onCheckedChange = { checked ->
-                        onChange(
-                            settings.copy(
-                                touchscreenAsTrackpad = checked,
-                                remoteDesktopMouseMode = if (checked) false else settings.remoteDesktopMouseMode,
-                            ),
-                        )
-                    },
-                )
-                SettingsToggleRow(
-                    title = "Aktifkan tombol mouse mundur dan maju",
-                    subtitle = "Kirim tombol samping Back & Forward dari mouse fisik ke PC",
-                    checked = settings.enableMouseBackForward,
-                    muted = muted,
-                    accent = accent,
-                    playGreen = playGreen,
-                    onCheckedChange = { onChange(settings.copy(enableMouseBackForward = it)) },
-                )
-                SettingsToggleRow(
-                    title = "Mode mouse desktop jarak jauh",
-                    subtitle = "Ketuk langsung posisi layar untuk memindahkan & mengeklik kursor secara absolut",
-                    checked = settings.remoteDesktopMouseMode,
-                    muted = muted,
-                    accent = accent,
-                    playGreen = playGreen,
-                    onCheckedChange = { checked ->
-                        onChange(
-                            settings.copy(
-                                remoteDesktopMouseMode = checked,
-                                touchscreenAsTrackpad = if (checked) false else settings.touchscreenAsTrackpad,
-                            ),
-                        )
-                    },
-                )
+                SettingsToggleRow(s.touchTrackpadTitle, s.touchTrackpadSub, settings.touchscreenAsTrackpad, muted, accent, playGreen) { checked ->
+                    onChange(
+                        settings.copy(
+                            touchscreenAsTrackpad = checked,
+                            remoteDesktopMouseMode = if (checked) false else settings.remoteDesktopMouseMode,
+                        ),
+                    )
+                }
+                SettingsToggleRow(s.mouseBackFwdTitle, s.mouseBackFwdSub, settings.enableMouseBackForward, muted, accent, playGreen) {
+                    onChange(settings.copy(enableMouseBackForward = it))
+                }
+                SettingsToggleRow(s.desktopMouseTitle, s.desktopMouseSub, settings.remoteDesktopMouseMode, muted, accent, playGreen) { checked ->
+                    onChange(
+                        settings.copy(
+                            remoteDesktopMouseMode = checked,
+                            touchscreenAsTrackpad = if (checked) false else settings.touchscreenAsTrackpad,
+                        ),
+                    )
+                }
             }
         }
 
-        // 5. PENGATURAN KONTROL DI LAYAR
+        // 5. ON-SCREEN CONTROLS + LEFT-STICK AUTO-SPRINT
         if (selectedCategory == SettingsCategory.ALL || selectedCategory == SettingsCategory.ONSCREEN) {
             SettingsCard(
-                title = "Pengaturan Kontrol di Layar",
-                subtitle = "Tampilan overlay gamepad virtual, haptik, L3/R3, dan tombol Guide",
+                title = s.onScreenTitle,
+                subtitle = s.onScreenSubtitle,
                 surface = surface,
                 border = border,
                 muted = muted,
             ) {
+                SettingsToggleRow(s.showOscTitle, s.showOscSub, settings.showOnScreenControls, muted, accent, playGreen) {
+                    onChange(settings.copy(showOnScreenControls = it))
+                }
+                SettingsToggleRow(s.hapticTitle, s.hapticSub, settings.onScreenHaptic, muted, accent, playGreen) {
+                    onChange(settings.copy(onScreenHaptic = it))
+                }
+                SettingsToggleRow(s.onlyL3R3Title, s.onlyL3R3Sub, settings.onlyL3R3, muted, accent, playGreen) {
+                    onChange(settings.copy(onlyL3R3 = it))
+                }
+                SettingsToggleRow(s.showGuideTitle, s.showGuideSub, settings.showGuideButton, muted, accent, playGreen) {
+                    onChange(settings.copy(showGuideButton = it))
+                }
+
+                HorizontalDivider(color = border)
+
+                // Left Stick Auto-Sprint + PUBG Sprint Lock Pop-up + Custom Sprint Button
                 SettingsToggleRow(
-                    title = "Tampilkan kontrol di layar",
-                    subtitle = "Tampilkan tombol virtual Xbox transparan di atas layar stream",
-                    checked = settings.showOnScreenControls,
+                    title = s.autoSprintTitle,
+                    subtitle = s.autoSprintSub,
+                    checked = settings.autoSprintEnabled,
                     muted = muted,
                     accent = accent,
                     playGreen = playGreen,
-                    onCheckedChange = { onChange(settings.copy(showOnScreenControls = it)) },
+                    onCheckedChange = { onChange(settings.copy(autoSprintEnabled = it)) },
                 )
-                SettingsToggleRow(
-                    title = "Aktifkan getaran",
-                    subtitle = "Berikan umpan balik getar haptik saat menekan tombol kontrol di layar",
-                    checked = settings.onScreenHaptic,
-                    muted = muted,
-                    accent = accent,
-                    playGreen = playGreen,
-                    onCheckedChange = { onChange(settings.copy(onScreenHaptic = it)) },
-                )
-                SettingsToggleRow(
-                    title = "Hanya tampilkan L3 dan R3",
-                    subtitle = "Sembunyikan tombol lain dan sisakan L3/R3 sebagai pelengkap stik fisik",
-                    checked = settings.onlyL3R3,
-                    muted = muted,
-                    accent = accent,
-                    playGreen = playGreen,
-                    onCheckedChange = { onChange(settings.copy(onlyL3R3 = it)) },
-                )
-                SettingsToggleRow(
-                    title = "Show Guide Button",
-                    subtitle = "Tampilkan tombol tengah Xbox Guide (0x0400) pada kontrol layar",
-                    checked = settings.showGuideButton,
-                    muted = muted,
-                    accent = accent,
-                    playGreen = playGreen,
-                    onCheckedChange = { onChange(settings.copy(showGuideButton = it)) },
-                )
+                if (settings.autoSprintEnabled) {
+                    Text(s.autoSprintModeTitle, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    val sprintModes = listOf(
+                        "popup_lock" to (s.autoSprintModePopup to s.autoSprintModePopupSub),
+                        "threshold" to (s.autoSprintModeForward to s.autoSprintModeForwardSub),
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        sprintModes.forEach { (key, info) ->
+                            val active = settings.autoSprintMode == key
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (active) playGreen.copy(alpha = 0.25f) else surfaceElevated)
+                                    .border(1.dp, if (active) accent else border, RoundedCornerShape(8.dp))
+                                    .clickable { onChange(settings.copy(autoSprintMode = key)) }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                            ) {
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(info.first, color = if (active) accent else Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                    Text(info.second, color = muted, fontSize = 11.sp)
+                                }
+                            }
+                        }
+                    }
+
+                    Text(s.autoSprintBtnTitle, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    ChipRowSelector(
+                        options = listOf(
+                            "L3" to "L3 (Stick)",
+                            "B" to "B",
+                            "A" to "A",
+                            "X" to "X",
+                            "Y" to "Y",
+                            "LB" to "LB",
+                            "RB" to "RB",
+                            "LT" to "LT",
+                            "RT" to "RT",
+                        ),
+                        selectedKey = settings.autoSprintButton,
+                        surfaceElevated = surfaceElevated,
+                        border = border,
+                        playGreen = playGreen,
+                        accent = accent,
+                        onSelect = { onChange(settings.copy(autoSprintButton = it)) },
+                    )
+
+                    Text(s.autoSprintBehaviorTitle, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    ChipRowSelector(
+                        options = listOf(
+                            "hold" to s.autoSprintHold,
+                            "pulse" to s.autoSprintPulse,
+                        ),
+                        selectedKey = settings.autoSprintBehavior,
+                        surfaceElevated = surfaceElevated,
+                        border = border,
+                        playGreen = playGreen,
+                        accent = accent,
+                        onSelect = { onChange(settings.copy(autoSprintBehavior = it)) },
+                    )
+                }
+
                 HorizontalDivider(color = border)
                 SensitivityControlBlock(
-                    title = "Sensitivitas Kamera Layar (Touch-Look)",
+                    title = s.camSensTitle,
                     value = settings.cameraSensitivity,
+                    s = s,
                     surfaceElevated = surfaceElevated,
                     border = border,
                     playGreen = playGreen,
@@ -912,53 +913,35 @@ fun MoonlightSettingsSection(
                     colors = ButtonDefaults.buttonColors(containerColor = playGreen, contentColor = Color.White),
                     shape = RoundedCornerShape(8.dp),
                 ) {
-                    Text("Buka Editor Layout Controller (Pro)", fontWeight = FontWeight.Bold)
+                    Text(s.openLayoutEditorBtn, fontWeight = FontWeight.Bold)
                 }
             }
         }
 
-        // 6. PENGATURAN LANJUTAN
+        // 6. ADVANCED SETTINGS
         if (selectedCategory == SettingsCategory.ALL || selectedCategory == SettingsCategory.ADVANCED) {
             SettingsCard(
-                title = "Pengaturan Lanjutan",
-                subtitle = "Refresh rate, codec video, HDR, full range, dan statistik latency",
+                title = s.advTitle,
+                subtitle = s.advSubtitle,
                 surface = surface,
                 border = border,
                 muted = muted,
             ) {
-                SettingsToggleRow(
-                    title = "Buka kunci semua frekuensi gambar yang memungkinkan",
-                    subtitle = "Buka pilihan hingga 240 FPS melewati batas default refresh rate layar",
-                    checked = settings.unlockAllFps,
-                    muted = muted,
-                    accent = accent,
-                    playGreen = playGreen,
-                    onCheckedChange = { onChange(settings.copy(unlockAllFps = it)) },
-                )
-                SettingsToggleRow(
-                    title = "Izinkan pengurangan kecepatan penyegaran",
-                    subtitle = "Sesuaikan Hz layar Android mengikuti FPS stream agar stabil dan hemat daya",
-                    checked = settings.allowRefreshRateDrop,
-                    muted = muted,
-                    accent = accent,
-                    playGreen = playGreen,
-                    onCheckedChange = { onChange(settings.copy(allowRefreshRateDrop = it)) },
-                )
-                SettingsToggleRow(
-                    title = "Nonaktifkan pesan peringatan",
-                    subtitle = "Sembunyikan banner peringatan koneksi atau recovery saat sedang bermain",
-                    checked = settings.disableWarnings,
-                    muted = muted,
-                    accent = accent,
-                    playGreen = playGreen,
-                    onCheckedChange = { onChange(settings.copy(disableWarnings = it)) },
-                )
+                SettingsToggleRow(s.unlockFpsTitle, s.unlockFpsSub, settings.unlockAllFps, muted, accent, playGreen) {
+                    onChange(settings.copy(unlockAllFps = it))
+                }
+                SettingsToggleRow(s.allowHzDropTitle, s.allowHzDropSub, settings.allowRefreshRateDrop, muted, accent, playGreen) {
+                    onChange(settings.copy(allowRefreshRateDrop = it))
+                }
+                SettingsToggleRow(s.disableWarnTitle, s.disableWarnSub, settings.disableWarnings, muted, accent, playGreen) {
+                    onChange(settings.copy(disableWarnings = it))
+                }
 
                 HorizontalDivider(color = border)
-                Text("Ganti setelan codec", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                Text(s.codecTitle, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                 ChipRowSelector(
                     options = listOf(
-                        "auto" to "Otomatis",
+                        "auto" to s.codecAuto,
                         "h264" to "H.264",
                         "hevc" to if (decoderCaps.supportsHevc) "HEVC (H.265)" else "HEVC (Fallback)",
                         "jpeg" to "JPEG",
@@ -972,42 +955,18 @@ fun MoonlightSettingsSection(
                 )
 
                 HorizontalDivider(color = border)
-                SettingsToggleRow(
-                    title = "Aktifkan HDR (Experimental)",
-                    subtitle = "Gunakan profil 10-bit HDR10 dengan fallback otomatis ke SDR bila tidak didukung",
-                    checked = settings.enableHdr,
-                    muted = muted,
-                    accent = accent,
-                    playGreen = playGreen,
-                    onCheckedChange = { onChange(settings.copy(enableHdr = it)) },
-                )
-                SettingsToggleRow(
-                    title = "Paksa full range video (Experimental)",
-                    subtitle = "Gunakan rentang warna penuh 0-255 untuk hitam lebih pekat dan warna tajam",
-                    checked = settings.forceFullRange,
-                    muted = muted,
-                    accent = accent,
-                    playGreen = playGreen,
-                    onCheckedChange = { onChange(settings.copy(forceFullRange = it)) },
-                )
-                SettingsToggleRow(
-                    title = "Show performance stats while streaming",
-                    subtitle = "Tampilkan overlay metrik FPS, ping RTT, decode ms, dan packet loss di kanan atas",
-                    checked = settings.showPerfStats,
-                    muted = muted,
-                    accent = accent,
-                    playGreen = playGreen,
-                    onCheckedChange = { onChange(settings.copy(showPerfStats = it)) },
-                )
-                SettingsToggleRow(
-                    title = "Show latency message after streaming",
-                    subtitle = "Tampilkan ringkasan rata-rata latency & frame drop setelah sesi ditutup",
-                    checked = settings.showPostStreamLatency,
-                    muted = muted,
-                    accent = accent,
-                    playGreen = playGreen,
-                    onCheckedChange = { onChange(settings.copy(showPostStreamLatency = it)) },
-                )
+                SettingsToggleRow(s.hdrTitle, s.hdrSub, settings.enableHdr, muted, accent, playGreen) {
+                    onChange(settings.copy(enableHdr = it))
+                }
+                SettingsToggleRow(s.fullRangeTitle, s.fullRangeSub, settings.forceFullRange, muted, accent, playGreen) {
+                    onChange(settings.copy(forceFullRange = it))
+                }
+                SettingsToggleRow(s.showStatsTitle, s.showStatsSub, settings.showPerfStats, muted, accent, playGreen) {
+                    onChange(settings.copy(showPerfStats = it))
+                }
+                SettingsToggleRow(s.showPostLatencyTitle, s.showPostLatencySub, settings.showPostStreamLatency, muted, accent, playGreen) {
+                    onChange(settings.copy(showPostStreamLatency = it))
+                }
             }
         }
     }
@@ -1017,6 +976,7 @@ fun MoonlightSettingsSection(
 private fun SensitivityControlBlock(
     title: String,
     value: Float,
+    s: VoyagerStrings,
     surfaceElevated: Color,
     border: Color,
     playGreen: Color,
@@ -1024,10 +984,10 @@ private fun SensitivityControlBlock(
     onValueChange: (Float) -> Unit,
 ) {
     val presets = listOf(
-        "0.6" to "Slow",
-        "1.0" to "Medium",
-        "1.5" to "Fast",
-        "2.2" to "Pro",
+        "0.6" to s.sensSlow,
+        "1.0" to s.sensMedium,
+        "1.5" to s.sensFast,
+        "2.2" to s.sensPro,
     )
     val selectedKey = presets.minByOrNull { kotlin.math.abs(it.first.toFloat() - value) }
         ?.takeIf { kotlin.math.abs(it.first.toFloat() - value) < 0.08f }?.first ?: ""

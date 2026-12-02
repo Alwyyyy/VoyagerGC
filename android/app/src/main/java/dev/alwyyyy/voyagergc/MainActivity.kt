@@ -828,6 +828,18 @@ private fun VoyagerCloudApp(
     }
 
     val isOnline = connectionPath != "Offline"
+    val s = mlSettings.strings()
+    fun tabLabel(tab: MainTab): String = when (tab) {
+        MainTab.HOME -> s.tabHome
+        MainTab.LIBRARY -> s.tabLibrary
+        MainTab.DESKTOP -> s.tabDesktop
+        MainTab.SETTINGS -> s.tabSettings
+    }
+    fun launchModeLabel(mode: MobileLaunchMode): String = when (mode) {
+        MobileLaunchMode.PRIVATE_MONITOR_OFF -> s.modePrivate
+        MobileLaunchMode.GHOST_BACKGROUND -> s.modeGhost
+        MobileLaunchMode.DESKTOP -> s.modeDesktop
+    }
 
     Box(
         modifier = Modifier
@@ -965,7 +977,7 @@ private fun VoyagerCloudApp(
                                                 activeTab = MainTab.LIBRARY
                                             }
                                         },
-                                        placeholder = { Text("Search for games...", color = muted, fontSize = 13.sp) },
+                                        placeholder = { Text(s.searchPlaceholder, color = muted, fontSize = 13.sp) },
                                         singleLine = true,
                                         modifier = Modifier
                                             .weight(1f)
@@ -1007,13 +1019,13 @@ private fun VoyagerCloudApp(
                                                     verticalArrangement = Arrangement.spacedBy(12.dp),
                                                 ) {
                                                     Text(
-                                                        text = "Connect Your PC",
+                                                        text = s.connectPcTitle,
                                                         color = Color.White,
                                                         fontSize = 20.sp,
                                                         fontWeight = FontWeight.Bold,
                                                     )
                                                     Text(
-                                                        text = "Open the Windows host and scan the QR code once. Game banners and icons load automatically.",
+                                                        text = s.connectPcBody,
                                                         color = muted,
                                                         fontSize = 13.sp,
                                                     )
@@ -1026,14 +1038,14 @@ private fun VoyagerCloudApp(
                                                         ),
                                                         shape = RoundedCornerShape(8.dp),
                                                     ) {
-                                                        Text("Scan PC QR Code", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                                        Text(s.scanQrCode, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                                                     }
                                                     OutlinedButton(
                                                         onClick = { showPairDialog = true },
                                                         modifier = Modifier.fillMaxWidth().height(46.dp),
                                                         shape = RoundedCornerShape(8.dp),
                                                     ) {
-                                                        Text("Paste Ticket URI", color = Color.White)
+                                                        Text(s.pasteTicketUri, color = Color.White)
                                                     }
                                                 }
                                             } else {
@@ -1051,13 +1063,13 @@ private fun VoyagerCloudApp(
                                                             verticalAlignment = Alignment.CenterVertically,
                                                         ) {
                                                             Text(
-                                                                text = "Jump back in",
+                                                                text = s.jumpBackIn,
                                                                 color = Color.White,
                                                                 fontSize = 19.sp,
                                                                 fontWeight = FontWeight.Bold,
                                                             )
                                                             Text(
-                                                                text = if (isOnline) "See all" else hostStatus,
+                                                                text = if (isOnline) s.seeAll else hostStatus,
                                                                 color = if (isOnline) Color(0xFFD7DBE5) else muted,
                                                                 fontSize = 12.sp,
                                                                 fontWeight = FontWeight.SemiBold,
@@ -1080,17 +1092,13 @@ private fun VoyagerCloudApp(
                                                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                                                             ) {
                                                                 Text(
-                                                                    text = if (isOnline) "No games found" else "Connecting to PC...",
+                                                                    text = if (isOnline) s.noGamesFound else s.connectingToPc,
                                                                     color = Color.White,
                                                                     fontSize = 16.sp,
                                                                     fontWeight = FontWeight.Bold,
                                                                 )
                                                                 Text(
-                                                                    text = if (isOnline) {
-                                                                        "Tap + Add or open the PC host to rescan Steam."
-                                                                    } else {
-                                                                        "Make sure the PC host is running on Wi-Fi or Tailscale."
-                                                                    },
+                                                                    text = if (isOnline) s.noGamesTipOnline else s.noGamesTipOffline,
                                                                     color = muted,
                                                                     fontSize = 13.sp,
                                                                 )
@@ -1115,7 +1123,7 @@ private fun VoyagerCloudApp(
                                                     // Quick Stream section (Desktop + Quality)
                                                     item(span = { GridItemSpan(gridColumns) }) {
                                                         Text(
-                                                            text = "Quick stream",
+                                                            text = s.quickStream,
                                                             color = Color.White,
                                                             fontSize = 18.sp,
                                                             fontWeight = FontWeight.Bold,
@@ -1135,14 +1143,14 @@ private fun VoyagerCloudApp(
                                                             verticalAlignment = Alignment.CenterVertically,
                                                         ) {
                                                             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                                                Text("Windows Desktop", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                                                                Text(s.windowsDesktop, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                                                                 Text(
-                                                                    text = if (isOnline) "$connectionPath · ${effectiveFpsCap}fps" else "Waiting for PC host",
+                                                                    text = if (isOnline) "$connectionPath · ${effectiveFpsCap}fps" else s.waitingForHost,
                                                                     color = muted,
                                                                     fontSize = 12.sp,
                                                                 )
                                                             }
-                                                            Text("Open", color = accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                                            Text(s.open, color = accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                                         }
                                                     }
                                                     item(span = { GridItemSpan(if (isWide) 2 else gridColumns) }) {
@@ -1158,14 +1166,14 @@ private fun VoyagerCloudApp(
                                                             verticalAlignment = Alignment.CenterVertically,
                                                         ) {
                                                             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                                                Text("Stream Quality", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                                                                Text(s.streamQuality, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                                                                 Text(
-                                                                    text = "${mlSettings.framePacing.name} · ${selectedMode.label}",
+                                                                    text = "${mlSettings.framePacing.name} · ${launchModeLabel(selectedMode)}",
                                                                     color = muted,
                                                                     fontSize = 12.sp,
                                                                 )
                                                             }
-                                                            Text("Edit", color = accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                                            Text(s.edit, color = accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                                         }
                                                     }
                                                 }
@@ -1186,7 +1194,7 @@ private fun VoyagerCloudApp(
                                                         modifier = Modifier.fillMaxWidth(),
                                                         horizontalArrangement = Arrangement.spacedBy(22.dp),
                                                     ) {
-                                                        listOf("my" to "My games", "full" to "Steam Store").forEach { (key, label) ->
+                                                        listOf("my" to s.myGames, "full" to s.steamStore).forEach { (key, label) ->
                                                             val sel = libraryTab == key
                                                             Column(
                                                                 modifier = Modifier
@@ -1217,9 +1225,9 @@ private fun VoyagerCloudApp(
                                                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                                             Text(
                                                                 text = when {
-                                                                    storeLoading -> "Searching Steam Store..."
-                                                                    q.length >= 2 -> "Steam Store results for \"$q\" (${storeResults.size})"
-                                                                    else -> "Type a game name in the search bar (2+ chars) to browse Steam Store."
+                                                                    storeLoading -> s.searchingStore
+                                                                    q.length >= 2 -> "${s.steamStore}: \"$q\" (${storeResults.size})"
+                                                                    else -> s.storePromptHint
                                                                 },
                                                                 color = Color(0xFFC7CBD6),
                                                                 fontSize = 12.sp,
@@ -1229,7 +1237,7 @@ private fun VoyagerCloudApp(
                                                                     onClick = { openHizSearch(ctx, q) },
                                                                     shape = RoundedCornerShape(8.dp),
                                                                 ) {
-                                                                    Text("Search \"$q\" on HizSearch", color = Color.White, fontSize = 12.sp)
+                                                                    Text("${s.searchOnHizSearch}: \"$q\"", color = Color.White, fontSize = 12.sp)
                                                                 }
                                                             }
                                                         }
@@ -1268,7 +1276,11 @@ private fun VoyagerCloudApp(
                                                                     contentAlignment = Alignment.Center,
                                                                 ) {
                                                                     Text(
-                                                                        text = if (src == "Ea") "EA" else src,
+                                                                        text = when (src) {
+                                                                            "All" -> s.allFilter
+                                                                            "Ea" -> "EA"
+                                                                            else -> src
+                                                                        },
                                                                         color = if (active) Color(0xFF151619) else Color(0xFFD7DBE5),
                                                                         fontSize = 12.sp,
                                                                         fontWeight = FontWeight.Bold,
@@ -1299,7 +1311,7 @@ private fun VoyagerCloudApp(
                                                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                                                             ) {
                                                                 Text(
-                                                                    text = if (q.isNotEmpty()) "No installed games match \"$q\"." else "No games match this filter.",
+                                                                    text = s.noMatchInstalled,
                                                                     color = muted,
                                                                     fontSize = 13.sp,
                                                                 )
@@ -1309,7 +1321,7 @@ private fun VoyagerCloudApp(
                                                                         colors = ButtonDefaults.buttonColors(containerColor = playGreen, contentColor = Color.White),
                                                                         shape = RoundedCornerShape(8.dp),
                                                                     ) {
-                                                                        Text("Search Steam Store", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                                                        Text(s.searchSteamStoreBtn, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                                                     }
                                                                     if (q.isNotEmpty()) {
                                                                         OutlinedButton(
@@ -1359,12 +1371,12 @@ private fun VoyagerCloudApp(
                                                         .padding(22.dp),
                                                     verticalArrangement = Arrangement.spacedBy(12.dp),
                                                 ) {
-                                                    Text("Remote Desktop Stream", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                                                    Text(s.remoteDesktopTitle, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                                                     Text(
                                                         text = if (isOnline) {
-                                                            "Connected to ${hostName.ifBlank { "PC" }} ($connectionPath) at ${negotiatedW}x${negotiatedH} · ${effectiveFpsCap}Hz."
+                                                            "${hostName.ifBlank { "PC" }} ($connectionPath) · ${negotiatedW}x${negotiatedH} · ${effectiveFpsCap}Hz"
                                                         } else {
-                                                            "Waiting for PC connection. Once online, tap below to stream your Windows screen directly."
+                                                            s.waitingDesktopDesc
                                                         },
                                                         color = muted,
                                                         fontSize = 13.sp,
@@ -1383,7 +1395,7 @@ private fun VoyagerCloudApp(
                                                         ),
                                                         shape = RoundedCornerShape(8.dp),
                                                     ) {
-                                                        Text("Play Desktop", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                                        Text(s.playDesktop, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                                                     }
                                                 }
                                             }
@@ -1564,7 +1576,7 @@ private fun VoyagerCloudApp(
                                             )
                                         }
                                         Text(
-                                            text = if (isOnline) hostName.ifBlank { "PC Online" } else "Offline",
+                                            text = if (isOnline) hostName.ifBlank { s.pcOnline } else s.offline,
                                             color = if (isOnline) accent else muted,
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.SemiBold,
@@ -1588,7 +1600,7 @@ private fun VoyagerCloudApp(
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         Text(
-                                            text = tab.label,
+                                            text = tabLabel(tab),
                                             color = if (active) Color.White else muted,
                                             fontSize = 14.sp,
                                             fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
@@ -1599,7 +1611,7 @@ private fun VoyagerCloudApp(
                                 val sideRecents = recentIds.mapNotNull { id -> games.find { it.id == id } }.ifEmpty { games.take(3) }
                                 if (sideRecents.isNotEmpty()) {
                                     Spacer(modifier = Modifier.height(10.dp))
-                                    Text("Recents", color = Color(0xFFD7DBE5), fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 8.dp))
+                                    Text(s.recents, color = Color(0xFFD7DBE5), fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 8.dp))
                                     sideRecents.take(3).forEach { rg ->
                                         Row(
                                             modifier = Modifier
@@ -1631,10 +1643,10 @@ private fun VoyagerCloudApp(
                             mainContent(Modifier.fillMaxSize().padding(bottom = 80.dp))
                             FloatingPillBottomBar(
                                 tabs = listOf(
-                                    0 to MainTab.HOME.label,
-                                    1 to MainTab.LIBRARY.label,
-                                    2 to MainTab.DESKTOP.label,
-                                    3 to MainTab.SETTINGS.label,
+                                    0 to tabLabel(MainTab.HOME),
+                                    1 to tabLabel(MainTab.LIBRARY),
+                                    2 to tabLabel(MainTab.DESKTOP),
+                                    3 to tabLabel(MainTab.SETTINGS),
                                 ),
                                 activeIndex = MainTab.entries.indexOf(activeTab).coerceAtLeast(0),
                                 playGreen = playGreen,
@@ -1707,7 +1719,7 @@ private fun VoyagerCloudApp(
                                         .padding(horizontal = 14.dp),
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    Text("< Back", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                                    Text("< ${s.back}", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                                 }
                                 Text(game.tag, color = Color(0xFFD7DBE5), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                             }
@@ -1740,7 +1752,7 @@ private fun VoyagerCloudApp(
                                     colors = ButtonDefaults.buttonColors(containerColor = playGreen, contentColor = Color.White),
                                     shape = RoundedCornerShape(8.dp),
                                 ) {
-                                    Text("Play", fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
+                                    Text(s.play, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
                                 }
                                 Box(
                                     modifier = Modifier
@@ -1755,7 +1767,7 @@ private fun VoyagerCloudApp(
                                         .padding(horizontal = 16.dp),
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    Text("Settings", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                    Text(s.tabSettings, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                                 }
                             }
 
@@ -1769,7 +1781,7 @@ private fun VoyagerCloudApp(
                                     .padding(16.dp),
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                Text("Launch Mode", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                Text(s.launchMode, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                                 MobileLaunchMode.entries.forEach { mode ->
                                     val active = selectedMode == mode
                                     Box(
@@ -1782,7 +1794,7 @@ private fun VoyagerCloudApp(
                                             .clickable { selectedMode = mode }
                                             .padding(horizontal = 14.dp, vertical = 12.dp),
                                     ) {
-                                        Text(mode.label, color = if (active) accent else Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                        Text(launchModeLabel(mode), color = if (active) accent else Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                                     }
                                 }
                             }
@@ -1839,10 +1851,10 @@ private fun VoyagerCloudApp(
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = accentInk),
                         ) {
-                            Text("Open Stream Now", fontWeight = FontWeight.Bold)
+                            Text(s.openStreamNow, fontWeight = FontWeight.Bold)
                         }
                         OutlinedButton(onClick = { closeGame() }) {
-                            Text("Cancel")
+                            Text(s.cancel)
                         }
                     }
                 }
@@ -1888,6 +1900,11 @@ private fun VoyagerCloudApp(
                         swapFaceButtons = mlSettings.swapFaceButtons,
                         deadzonePct = mlSettings.deadzonePct,
                         cameraSensitivity = mlSettings.cameraSensitivity,
+                        autoSprintEnabled = mlSettings.autoSprintEnabled,
+                        autoSprintMode = mlSettings.autoSprintMode,
+                        autoSprintButton = mlSettings.autoSprintButton,
+                        autoSprintBehavior = mlSettings.autoSprintBehavior,
+                        strings = s,
                         themePrimary = playGreen,
                         themeAccent = accent,
                         touchscreenAsTrackpad = mlSettings.touchscreenAsTrackpad,
@@ -1931,6 +1948,7 @@ private fun VoyagerCloudApp(
                             ),
                             warningNote = if (!mlSettings.disableWarnings) statusBannerNote else "",
                             touchControlsOn = mlSettings.showOnScreenControls,
+                            strings = s,
                             accent = accent,
                             border = border,
                             onSetStatsEnabled = { enabled ->
@@ -1982,6 +2000,11 @@ private fun VoyagerCloudApp(
                     swapFaceButtons = mlSettings.swapFaceButtons,
                     deadzonePct = mlSettings.deadzonePct,
                     cameraSensitivity = mlSettings.cameraSensitivity,
+                    autoSprintEnabled = mlSettings.autoSprintEnabled,
+                    autoSprintMode = mlSettings.autoSprintMode,
+                    autoSprintButton = mlSettings.autoSprintButton,
+                    autoSprintBehavior = mlSettings.autoSprintBehavior,
+                    strings = s,
                     themePrimary = playGreen,
                     themeAccent = accent,
                     touchscreenAsTrackpad = false,
@@ -1994,6 +2017,7 @@ private fun VoyagerCloudApp(
         postStreamReport?.let { report ->
             PostStreamLatencyDialog(
                 report = report,
+                strings = s,
                 playGreen = playGreen,
                 accent = accent,
                 surface = surface,
@@ -2005,13 +2029,13 @@ private fun VoyagerCloudApp(
         if (showPairDialog) {
             AlertDialog(
                 onDismissRequest = { showPairDialog = false },
-                title = { Text("Pair with PC Host") },
+                title = { Text(s.pairWithPc) },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         OutlinedTextField(
                             value = ticketInput,
                             onValueChange = { ticketInput = it },
-                            label = { Text("Paste voyager://v1/... ticket URI") },
+                            label = { Text(s.pasteUriLabel) },
                             maxLines = 4,
                         )
                         OutlinedButton(
@@ -2021,7 +2045,7 @@ private fun VoyagerCloudApp(
                             },
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text("Or Scan QR Code with Camera")
+                            Text(s.orScanQr)
                         }
                         if (ticketInput.isNotBlank()) {
                             TextButton(
@@ -2034,14 +2058,14 @@ private fun VoyagerCloudApp(
                                         onHandleChanged(0L)
                                     }
                                     hostName = ""
-                                    hostStatus = "Not Paired"
-                                    connectionPath = "Offline"
+                                    hostStatus = s.notPaired
+                                    connectionPath = s.offline
                                     games.clear()
                                     showPairDialog = false
                                 },
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Text("Forget Saved PC", color = Color(0xFFEF4444))
+                                Text(s.forgetSavedPc, color = Color(0xFFEF4444))
                             }
                         }
                     }
@@ -2053,12 +2077,12 @@ private fun VoyagerCloudApp(
                             showPairDialog = false
                         }
                     }) {
-                        Text("Connect")
+                        Text(s.connectBtn)
                     }
                 },
                 dismissButton = {
                     TextButton(onClick = { showPairDialog = false }) {
-                        Text("Cancel")
+                        Text(s.cancel)
                     }
                 },
             )
@@ -2067,19 +2091,19 @@ private fun VoyagerCloudApp(
         if (showAddDialog) {
             AlertDialog(
                 onDismissRequest = { showAddDialog = false },
-                title = { Text("Add Custom Game") },
+                title = { Text(s.addCustomGame) },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(
                             value = newGameTitle,
                             onValueChange = { newGameTitle = it },
-                            label = { Text("Game Title") },
+                            label = { Text(s.gameTitle) },
                             singleLine = true,
                         )
                         OutlinedTextField(
                             value = newGameExe,
                             onValueChange = { newGameExe = it },
-                            label = { Text("Host Executable Path") },
+                            label = { Text(s.hostExePath) },
                             singleLine = true,
                         )
                     }
@@ -2099,12 +2123,12 @@ private fun VoyagerCloudApp(
                             showAddDialog = false
                         }
                     }) {
-                        Text("Add")
+                        Text(s.add)
                     }
                 },
                 dismissButton = {
                     TextButton(onClick = { showAddDialog = false }) {
-                        Text("Cancel")
+                        Text(s.cancel)
                     }
                 },
             )
@@ -2114,7 +2138,7 @@ private fun VoyagerCloudApp(
             val paletteChoices = listOf("#2563EB", "#0E7C5A", "#7C3AED", "#0891B2", "#DC2626", "#D97706")
             AlertDialog(
                 onDismissRequest = { showProfileDialog = false },
-                title = { Text("Custom Profile") },
+                title = { Text(s.customProfile) },
                 text = {
                     Column(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -2144,21 +2168,21 @@ private fun VoyagerCloudApp(
                             }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(onClick = { avatarPicker.launch("image/*") }) {
-                                Text("Choose Photo")
+                                Text(s.choosePhoto)
                             }
                             if (profileAvatarBitmap != null) {
                                 TextButton(onClick = {
                                     runCatching { java.io.File(ctx.filesDir, "profile_avatar.jpg").delete() }
                                     profileAvatarBitmap = null
                                 }) {
-                                    Text("Remove", color = Color(0xFFEF4444))
+                                    Text(s.remove, color = Color(0xFFEF4444))
                                 }
                             }
                         }
                         OutlinedTextField(
                             value = draftProfileName,
                             onValueChange = { draftProfileName = it.take(24) },
-                            label = { Text("Display Name") },
+                            label = { Text(s.displayName) },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
@@ -2194,12 +2218,12 @@ private fun VoyagerCloudApp(
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = playGreen, contentColor = Color.White),
                     ) {
-                        Text("Save")
+                        Text(s.save)
                     }
                 },
                 dismissButton = {
                     TextButton(onClick = { showProfileDialog = false }) {
-                        Text("Cancel")
+                        Text(s.cancel)
                     }
                 },
             )
@@ -2227,7 +2251,7 @@ private fun VoyagerCloudApp(
                             )
                         }
                         Text(
-                            text = "Choose how you want to download or search this game:",
+                            text = s.chooseDownloadWay,
                             color = muted,
                             fontSize = 13.sp,
                         )
@@ -2243,7 +2267,7 @@ private fun VoyagerCloudApp(
                             colors = ButtonDefaults.buttonColors(containerColor = playGreen, contentColor = Color.White),
                             shape = RoundedCornerShape(8.dp),
                         ) {
-                            Text("Install on PC (Steam)", fontWeight = FontWeight.Bold)
+                            Text(s.installSteamOnPc, fontWeight = FontWeight.Bold)
                         }
                         OutlinedButton(
                             onClick = {
@@ -2253,14 +2277,14 @@ private fun VoyagerCloudApp(
                             modifier = Modifier.fillMaxWidth().height(46.dp),
                             shape = RoundedCornerShape(8.dp),
                         ) {
-                            Text("Search on HizSearch")
+                            Text(s.searchOnHizSearch)
                         }
                     }
                 },
                 confirmButton = {},
                 dismissButton = {
                     TextButton(onClick = { downloadStoreGame = null }) {
-                        Text("Close")
+                        Text(s.close)
                     }
                 },
             )
