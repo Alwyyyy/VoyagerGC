@@ -219,10 +219,17 @@ mod mouse_win32 {
     use voyager_protocol::packet::MouseState;
 
     const MOVE: u32 = 0x0001;
-    const VIRTUALDESK: u32 = 0x4000;
     const ABSOLUTE: u32 = 0x8000;
     const WHEEL: u32 = 0x0800;
     const HWHEEL: u32 = 0x1000;
+    const SM_CXSCREEN: i32 = 0;
+    const SM_CYSCREEN: i32 = 1;
+
+    #[repr(C)]
+    struct Point {
+        x: i32,
+        y: i32,
+    }
 
     #[derive(Clone, Copy, Default)]
     #[repr(C)]
@@ -246,6 +253,9 @@ mod mouse_win32 {
     #[link(name = "user32")]
     extern "system" {
         pub(super) fn SendInput(count: u32, inputs: *const core::ffi::c_void, size: i32) -> u32;
+        fn GetCursorPos(lp_point: *mut Point) -> i32;
+        fn SetCursorPos(x: i32, y: i32) -> i32;
+        fn GetSystemMetrics(index: i32) -> i32;
     }
 
     struct Batch {
@@ -275,11 +285,13 @@ mod mouse_win32 {
             len: 0,
         };
         if state.is_absolute {
+            // Map 0..65534 strictly onto the primary captured monitor (no VIRTUALDESK) so
+            // multi-monitor PCs never send phone taps onto the second monitor.
             batch.push(
-                state.abs_x.into(),
-                state.abs_y.into(),
+                i32::from(state.abs_x.min(65534)),
+                i32::from(state.abs_y.min(65534)),
                 0,
-                MOVE | ABSOLUTE | VIRTUALDESK,
+                MOVE | ABSOLUTE,
                 0,
             );
         } else if state.dx != 0 || state.dy != 0 {
@@ -319,6 +331,21 @@ mod mouse_win32 {
                 std::mem::size_of::<Input>() as i32,
             )
         };
+        if !state.is_absolute && (state.dx != 0 || state.dy != 0) {
+            // Keep relative pointer movement confined inside the primary captured monitor.
+            unsafe {
+                let sw = GetSystemMetrics(SM_CXSCREEN);
+                let sh = GetSystemMetrics(SM_CYSCREEN);
+                let mut pt = Point { x: 0, y: 0 };
+                if sw > 0 && sh > 0 && GetCursorPos(&mut pt) != 0 {
+                    let cx = pt.x.clamp(0, sw - 1);
+                    let cy = pt.y.clamp(0, sh - 1);
+                    if cx != pt.x || cy != pt.y {
+                        SetCursorPos(cx, cy);
+                    }
+                }
+            }
+        }
         batch.button_bits[..sent as usize]
             .iter()
             .fold(buttons, |mask, bit| mask ^ bit)
@@ -338,8 +365,8 @@ mod mouse_win32 {
         };
         let batch = build_batch(MouseState::LEFT | MouseState::RIGHT, state);
         let events = &batch.inputs[..batch.len];
-        assert_eq!(events[0].mouse.flags, MOVE | ABSOLUTE | VIRTUALDESK);
-        assert_eq!((events[0].mouse.dx, events[0].mouse.dy), (65535, 32000));
+        assert_eq!(events[0].mouse.flags, MOVE | ABSOLUTE);
+        assert_eq!((events[0].mouse.dx, events[0].mouse.dy), (65534, 32000));
         assert_eq!(events[1].mouse.flags, 0x0004);
         assert_eq!((events[2].mouse.data, events[3].mouse.data), (1, 2));
         assert_eq!(
@@ -394,6 +421,12 @@ fn send_keyboard(_event: &KeyboardEvent) {}
 #[cfg(not(windows))]
 pub fn is_cursor_ibeam() -> bool {
     false
+}
+
+#[cfg(not(windows))]
+#[allow(dead_code)]
+pub fn query_cursor_screen_pos() -> Option<(i32, i32, bool)> {
+    None
 }
 
 #[cfg(windows)]
@@ -513,30 +546,35 @@ mod keyboard_win32 {
         }
     }
 
-    pub fn is_cursor_ibeam() -> bool {
+    pub fn query_cursor_screen_pos() -> Option<(i32, i32, bool)> {
         unsafe {
             let ibeam = LoadCursorW(0, IDC_IBEAM);
-            if ibeam == 0 {
-                return false;
-            }
             let mut info = CursorInfo {
                 cb_size: std::mem::size_of::<CursorInfo>() as u32,
                 flags: 0,
                 h_cursor: 0,
                 pt_screen_pos: Point { x: 0, y: 0 },
             };
-            if GetCursorInfo(&mut info) == 0 {
-                return false;
+            if GetCursorInfo(&mut info) == 0 || (info.flags & CURSOR_SHOWING) == 0 {
+                return None;
             }
-            (info.flags & CURSOR_SHOWING) != 0 && info.h_cursor == ibeam
+            Some((
+                info.pt_screen_pos.x,
+                info.pt_screen_pos.y,
+                ibeam != 0 && info.h_cursor == ibeam,
+            ))
         }
+    }
+
+    pub fn is_cursor_ibeam() -> bool {
+        query_cursor_screen_pos().is_some_and(|(_, _, is_ibeam)| is_ibeam)
     }
 }
 
 #[cfg(windows)]
-pub use keyboard_win32::is_cursor_ibeam;
-#[cfg(windows)]
 use keyboard_win32::send_keyboard;
+#[cfg(windows)]
+pub use keyboard_win32::{is_cursor_ibeam, query_cursor_screen_pos};
 
 #[cfg(test)]
 mod tests {

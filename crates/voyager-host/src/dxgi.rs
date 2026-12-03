@@ -11,6 +11,14 @@ pub enum CaptureFrame {
     Unavailable,
 }
 
+#[cfg(windows)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct CursorOverlay {
+    x: i32,
+    y: i32,
+    is_ibeam: bool,
+}
+
 /// Live DXGI Desktop Duplication capturer (`IDXGIOutputDuplication`) on Windows.
 #[cfg(windows)]
 pub struct DxgiDesktopCapturer {
@@ -21,12 +29,16 @@ pub struct DxgiDesktopCapturer {
     staging_layout: (u32, u32, dxgi::DXGI_FORMAT),
     gpu_nv12: Option<GpuNv12>,
     gpu_nv12_disabled: bool,
+    origin_x: i32,
+    origin_y: i32,
     width: u32,
     height: u32,
     cached_size: Option<(usize, usize)>,
     copy_pending_since: Option<std::time::Instant>,
     col_lut: Vec<i32>,
     col_lut_key: (usize, usize),
+    base_nv12: Vec<u8>,
+    last_cursor: Option<CursorOverlay>,
 }
 
 #[cfg(windows)]
@@ -39,9 +51,34 @@ impl DxgiDesktopCapturer {
         unsafe {
             let dxgi_device: IDXGIDevice = device.cast()?;
             let adapter = dxgi_device.GetAdapter()?;
-            let output = adapter.EnumOutputs(0)?;
+            // Prefer the Windows primary monitor (origin 0,0) so multi-monitor PCs always capture
+            // and receive pointer input on the exact same monitor.
+            let mut chosen = None;
+            for idx in 0..8 {
+                let Ok(out) = adapter.EnumOutputs(idx) else {
+                    break;
+                };
+                if let Ok(desc) = out.GetDesc() {
+                    if desc.DesktopCoordinates.left == 0 && desc.DesktopCoordinates.top == 0 {
+                        chosen = Some((out, desc));
+                        break;
+                    }
+                    if chosen.is_none() {
+                        chosen = Some((out, desc));
+                    }
+                }
+            }
+            let (output, desc) = match chosen {
+                Some(pair) => pair,
+                None => {
+                    let out = adapter.EnumOutputs(0)?;
+                    let desc = out.GetDesc()?;
+                    (out, desc)
+                }
+            };
             let output1: IDXGIOutput1 = output.cast()?;
-            let desc = output.GetDesc()?;
+            let origin_x = desc.DesktopCoordinates.left;
+            let origin_y = desc.DesktopCoordinates.top;
             let width =
                 (desc.DesktopCoordinates.right - desc.DesktopCoordinates.left).max(1) as u32;
             let height =
@@ -56,12 +93,16 @@ impl DxgiDesktopCapturer {
                 staging_layout: (0, 0, dxgi::DXGI_FORMAT_UNKNOWN),
                 gpu_nv12: None,
                 gpu_nv12_disabled: false,
+                origin_x,
+                origin_y,
                 width,
                 height,
                 cached_size: None,
                 copy_pending_since: None,
                 col_lut: Vec::new(),
                 col_lut_key: (0, 0),
+                base_nv12: Vec::new(),
+                last_cursor: None,
             })
         }
     }
@@ -79,21 +120,19 @@ impl DxgiDesktopCapturer {
     ) -> Result<CaptureFrame> {
         use windows::Win32::Graphics::Dxgi::{DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO};
 
-        let updated = self.read_pending_copy(width, height, out)?;
-        if self.copy_pending_since.is_some() {
-            return Ok(self.cached_frame(width, height));
-        }
-
-        unsafe {
-            let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
-            let mut resource = None;
-            match self
-                .duplication
-                .AcquireNextFrame(0, &mut info, &mut resource)
-            {
-                Ok(()) => {
-                    let copy =
-                        if info.LastPresentTime != 0 || self.cached_size != Some((width, height)) {
+        let mut fresh = self.read_pending_copy(width, height)?;
+        if self.copy_pending_since.is_none() {
+            unsafe {
+                let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
+                let mut resource = None;
+                match self
+                    .duplication
+                    .AcquireNextFrame(0, &mut info, &mut resource)
+                {
+                    Ok(()) => {
+                        let copy = if info.LastPresentTime != 0
+                            || self.cached_size != Some((width, height))
+                        {
                             self.queue_desktop_copy(
                                 resource,
                                 ((width & !1) as u32, (height & !1) as u32),
@@ -101,30 +140,53 @@ impl DxgiDesktopCapturer {
                         } else {
                             Ok(())
                         };
-                    let release = self.duplication.ReleaseFrame();
-                    copy?;
-                    release?;
+                        let release = self.duplication.ReleaseFrame();
+                        copy?;
+                        release?;
+                    }
+                    Err(err) if err.code() == DXGI_ERROR_WAIT_TIMEOUT => {}
+                    Err(err) => return Err(err.into()),
                 }
-                Err(err) if err.code() == DXGI_ERROR_WAIT_TIMEOUT => {}
-                Err(err) => return Err(err.into()),
+            }
+
+            if self.copy_pending_since.is_some() {
+                if !fresh {
+                    fresh = self.read_pending_copy(width, height)?;
+                }
+                if self.copy_pending_since.is_some() {
+                    // Submit the copy for the next tick without waiting for the GPU.
+                    unsafe { self.context.Flush() };
+                }
             }
         }
 
-        let mut fresh = updated;
-        if self.copy_pending_since.is_some() {
-            if !fresh {
-                fresh = self.read_pending_copy(width, height, out)?;
-            }
-            if self.copy_pending_since.is_some() {
-                // Submit the copy for the next tick without waiting for the GPU.
-                unsafe { self.context.Flush() };
-            }
+        let dw = width & !1;
+        let dh = height & !1;
+        let expected_len = dw * dh * 3 / 2;
+        if self.cached_size != Some((width, height)) || self.base_nv12.len() != expected_len {
+            return Ok(CaptureFrame::Unavailable);
         }
-        Ok(if fresh {
-            CaptureFrame::Fresh
-        } else {
-            self.cached_frame(width, height)
-        })
+
+        let cursor = query_cursor_overlay(
+            self.origin_x,
+            self.origin_y,
+            self.width,
+            self.height,
+            dw,
+            dh,
+        );
+        let cursor_changed = cursor != self.last_cursor;
+        if fresh || cursor_changed || out.len() != expected_len {
+            out.clear();
+            out.extend_from_slice(&self.base_nv12);
+            if let Some(c) = cursor {
+                draw_cursor_on_nv12(out, dw, dh, c.x, c.y, c.is_ibeam);
+            }
+            self.last_cursor = cursor;
+            return Ok(CaptureFrame::Fresh);
+        }
+
+        Ok(self.cached_frame(width, height))
     }
 
     fn cached_frame(&self, width: usize, height: usize) -> CaptureFrame {
@@ -242,12 +304,7 @@ impl DxgiDesktopCapturer {
         Ok(())
     }
 
-    fn read_pending_copy(
-        &mut self,
-        width: usize,
-        height: usize,
-        out: &mut Vec<u8>,
-    ) -> Result<bool> {
+    fn read_pending_copy(&mut self, width: usize, height: usize) -> Result<bool> {
         use windows::Win32::Graphics::Direct3D11::{
             D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_FLAG_DO_NOT_WAIT, D3D11_MAP_READ,
         };
@@ -295,7 +352,7 @@ impl DxgiDesktopCapturer {
                 let rows = src_h + src_h / 2;
                 let len = (rows - 1) * pitch + src_w;
                 let pixels = std::slice::from_raw_parts(mapped.pData.cast::<u8>(), len);
-                copy_nv12_rows(pixels, pitch, src_w, src_h, out);
+                copy_nv12_rows(pixels, pitch, src_w, src_h, &mut self.base_nv12);
                 self.context.Unmap(staging, 0);
                 self.cached_size = Some((width, height));
                 return Ok(true);
@@ -317,7 +374,7 @@ impl DxgiDesktopCapturer {
                 pitch,
                 (width, height),
                 &self.col_lut,
-                out,
+                &mut self.base_nv12,
             );
             self.context.Unmap(staging, 0);
         }
@@ -493,6 +550,118 @@ impl GpuNv12 {
             result?;
         }
         Ok(())
+    }
+}
+
+#[cfg(windows)]
+fn query_cursor_overlay(
+    origin_x: i32,
+    origin_y: i32,
+    src_w: u32,
+    src_h: u32,
+    dst_w: usize,
+    dst_h: usize,
+) -> Option<CursorOverlay> {
+    if src_w == 0 || src_h == 0 || dst_w == 0 || dst_h == 0 {
+        return None;
+    }
+    let (px, py, is_ibeam) = crate::input::query_cursor_screen_pos()?;
+    let rel_x = px - origin_x;
+    let rel_y = py - origin_y;
+    if rel_x < 0 || rel_y < 0 || rel_x >= src_w as i32 || rel_y >= src_h as i32 {
+        return None;
+    }
+    let x = ((rel_x as i64 * dst_w as i64) / src_w as i64) as i32;
+    let y = ((rel_y as i64 * dst_h as i64) / src_h as i64) as i32;
+    Some(CursorOverlay { x, y, is_ibeam })
+}
+
+/// Composites a crisp hardware-independent mouse cursor (arrow or I-Beam) directly onto NV12.
+#[cfg(any(windows, test))]
+fn draw_cursor_on_nv12(
+    nv12: &mut [u8],
+    width: usize,
+    height: usize,
+    cx: i32,
+    cy: i32,
+    is_ibeam: bool,
+) {
+    // 14x21 classic Windows arrow bitmap ('#' = black border, 'W' = white fill, '.' = transparent)
+    const ARROW: [&[u8]; 21] = [
+        b"#.............",
+        b"##............",
+        b"#W#...........",
+        b"#WW#..........",
+        b"#WWW#.........",
+        b"#WWWW#........",
+        b"#WWWWW#.......",
+        b"#WWWWWW#......",
+        b"#WWWWWWW#.....",
+        b"#WWWWWWWW#....",
+        b"#WWWWWWWWW#...",
+        b"#WWWWWWWWWW#..",
+        b"#WWWWWW#####..",
+        b"#WWW#WW#......",
+        b"#WW##WW#......",
+        b"#W#..#WW#.....",
+        b"##...#WW#.....",
+        b"#.....#WW#....",
+        b"......#WW#....",
+        b".......##.....",
+        b"..............",
+    ];
+    // 9x17 crisp I-Beam bitmap centered around hotspot (4, 8)
+    const IBEAM: [&[u8]; 17] = [
+        b"###...###",
+        b"#W#...#W#",
+        b".###.###.",
+        b"...#W#...",
+        b"...#W#...",
+        b"...#W#...",
+        b"...#W#...",
+        b"...#W#...",
+        b"...#W#...",
+        b"...#W#...",
+        b"...#W#...",
+        b"...#W#...",
+        b"...#W#...",
+        b"...#W#...",
+        b".###.###.",
+        b"#W#...#W#",
+        b"###...###",
+    ];
+
+    let y_len = width * height;
+    if nv12.len() < y_len + y_len / 2 {
+        return;
+    }
+    let (y_plane, uv_plane) = nv12.split_at_mut(y_len);
+    let (rows, off_x, off_y): (&[&[u8]], i32, i32) = if is_ibeam {
+        (&IBEAM, -4, -8)
+    } else {
+        (&ARROW, 0, 0)
+    };
+
+    for (dy, row) in rows.iter().enumerate() {
+        let py = cy + off_y + dy as i32;
+        if py < 0 || py >= height as i32 {
+            continue;
+        }
+        let pyu = py as usize;
+        for (dx, &cell) in row.iter().enumerate() {
+            if cell == b'.' {
+                continue;
+            }
+            let px = cx + off_x + dx as i32;
+            if px < 0 || px >= width as i32 {
+                continue;
+            }
+            let pxu = px as usize;
+            y_plane[pyu * width + pxu] = if cell == b'W' { 235 } else { 16 };
+            let uv_idx = (pyu / 2) * width + (pxu & !1);
+            uv_plane[uv_idx] = 128;
+            uv_plane[uv_idx + 1] = 128;
+        }
     }
 }
 
@@ -682,6 +851,18 @@ fn luma_row(src: &[u8], columns: &[i32], dst: &mut [u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn draws_visible_arrow_and_ibeam_cursor_onto_nv12() {
+        let (w, h) = (64usize, 64usize);
+        let mut nv12 = vec![100u8; w * h * 3 / 2];
+        draw_cursor_on_nv12(&mut nv12, w, h, 10, 10, false);
+        assert_eq!(nv12[10 * w + 10], 16); // tip border
+        assert_eq!(nv12[12 * w + 11], 235); // white fill inside arrow
+                                            // Edge clipping must never panic
+        draw_cursor_on_nv12(&mut nv12, w, h, 0, 0, true);
+        draw_cursor_on_nv12(&mut nv12, w, h, (w - 1) as i32, (h - 1) as i32, false);
+    }
 
     #[cfg(windows)]
     #[test]
