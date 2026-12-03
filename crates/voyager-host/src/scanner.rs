@@ -182,6 +182,7 @@ pub fn scan_ea_library() -> Vec<GameEntry> {
     Vec::new()
 }
 
+#[cfg(windows)]
 fn find_primary_exe(dir: &Path) -> Option<String> {
     let entries = fs::read_dir(dir).ok()?;
     let mut best: Option<(u64, String)> = None;
