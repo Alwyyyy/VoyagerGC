@@ -20,13 +20,9 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Alwyyyy/VoyagerGC/releases">
-    <img src="assets/btn-download-v1-beta.png" alt="Download Voyager GC v1.0-beta" width="340" />
-  </a>
-  &nbsp;
-  <a href="https://discord.gg/Xja55dAS5u">
-    <img src="assets/btn-join-discord.png" alt="Join Discord Community" width="340" />
-  </a>
+  <a href="https://github.com/Alwyyyy/VoyagerGC/releases"><img src="assets/btn-download-beta-v2.png" alt="Download Voyager GC v1.0-beta" width="270" /></a>
+  &nbsp;&nbsp;
+  <a href="https://discord.gg/Xja55dAS5u"><img src="assets/btn-discord-v2.png" alt="Join Discord Community" width="270" /></a>
 </p>
 
 > [!NOTE]
