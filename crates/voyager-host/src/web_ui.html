@@ -1778,16 +1778,7 @@
         </div>
 
         <h2 class="section-title" style="margin-bottom:12px;">Game details</h2>
-        <div class="detail-grid">
-          <div class="card">
-            <div style="font-weight:700;margin-bottom:12px;">Launch Mode</div>
-            ${modes.map(([k, title, desc]) => `
-              <button type="button" class="mode-option" aria-pressed="${state.launchMode === k}" onclick="setLaunchMode('${k}')">
-                <div style="font-size:13px;font-weight:700;">${title}</div>
-                <div style="font-size:12px;color:#A6B7CC;">${desc}</div>
-              </button>
-            `).join('')}
-          </div>
+        <div class="detail-grid" style="grid-template-columns:1fr;">
           <div class="card" style="display:flex;flex-direction:column;gap:16px;">
             <div>
               <div style="font-weight:700;margin-bottom:10px;">Playable on</div>
@@ -1845,7 +1836,7 @@
       const ss = s?.stream_settings || {
         default_fps: 60,
         max_bitrate_kbps: 20000,
-        default_mode: 'PrivateMonitorOff',
+        default_mode: 'Desktop',
         audio_channels: 2,
         preferred_codec: 'auto',
         force_full_range: false,
@@ -1874,19 +1865,9 @@
               <div style="font-size:15px;font-weight:700;color:#fff;">${d.videoTitle}</div>
               <div style="font-size:12px;color:#A6B7CC;">${d.videoSub}</div>
             </div>
-            <div class="form-grid">
-              <div class="field">
-                <label for="fpsIn">${d.fpsLabel}</label>
-                <input id="fpsIn" type="number" min="15" max="240" step="1" value="${ss.default_fps || 60}" />
-              </div>
-              <div class="field">
-                <label for="modeIn">${d.modeLabel}</label>
-                <select id="modeIn">
-                  <option value="PrivateMonitorOff" ${ss.default_mode === 'PrivateMonitorOff' ? 'selected' : ''}>Private (Monitor Off)</option>
-                  <option value="GhostBackground" ${ss.default_mode === 'GhostBackground' ? 'selected' : ''}>Ghost Background</option>
-                  <option value="Desktop" ${ss.default_mode === 'Desktop' ? 'selected' : ''}>Desktop Mirror</option>
-                </select>
-              </div>
+            <div class="field">
+              <label for="fpsIn">${d.fpsLabel}</label>
+              <input id="fpsIn" type="number" min="15" max="240" step="1" value="${ss.default_fps || 60}" />
             </div>
             <div class="field">
               <div style="display:flex;justify-content:space-between;align-items:center;">
@@ -1994,7 +1975,7 @@
             host_name: document.getElementById('hostNameIn').value.trim(),
             default_fps: Number(document.getElementById('fpsIn').value),
             max_bitrate_kbps: Number(document.getElementById('bitrateRange').value) * 1000,
-            default_mode: document.getElementById('modeIn').value,
+            default_mode: 'Desktop',
             relay_url: document.getElementById('relayIn').value.trim() || null,
             audio_channels: Number(document.getElementById('audioChIn').value),
             preferred_codec: document.getElementById('codecIn').value,

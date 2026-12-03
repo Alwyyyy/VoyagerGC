@@ -34,7 +34,7 @@ impl Default for HostStreamSettings {
         Self {
             default_fps: 60,
             max_bitrate_kbps: 20_000,
-            default_mode: LaunchMode::PrivateMonitorOff,
+            default_mode: LaunchMode::Desktop,
             audio_channels: 2,
             preferred_codec: default_preferred_codec(),
             force_full_range: false,

@@ -75,6 +75,21 @@ impl MouseState {
     pub const FORWARD: u8 = 16;
 }
 
+/// A keyboard event injected on the Windows host (Unicode text and/or Win32 virtual-key code).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyboardEvent {
+    pub text: String,
+    pub vk_code: u16,
+    /// Modifier bitmask: 1 = Ctrl, 2 = Shift, 4 = Alt.
+    pub modifiers: u8,
+}
+
+impl KeyboardEvent {
+    pub const MOD_CTRL: u8 = 1;
+    pub const MOD_SHIFT: u8 = 2;
+    pub const MOD_ALT: u8 = 4;
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Packet {
     HandshakeHello {
@@ -169,6 +184,13 @@ pub enum Packet {
         high_freq: u8,
     },
     LibraryPage(crate::library::LibraryPage),
+    KeyboardInput {
+        seq: u32,
+        event: KeyboardEvent,
+    },
+    CursorHint {
+        is_text_input: bool,
+    },
 }
 
 pub fn encode_packet(packet: &Packet) -> Result<Vec<u8>, WireError> {
@@ -222,6 +244,24 @@ mod tests {
             decode_packet(&encode_packet(&packet).unwrap()).unwrap(),
             packet
         );
+    }
+
+    #[test]
+    fn round_trips_keyboard_and_cursor_hint() {
+        let key = Packet::KeyboardInput {
+            seq: 7,
+            event: KeyboardEvent {
+                text: "Hello!".into(),
+                vk_code: 0x0D,
+                modifiers: KeyboardEvent::MOD_CTRL,
+            },
+        };
+        assert_eq!(decode_packet(&encode_packet(&key).unwrap()).unwrap(), key);
+
+        let hint = Packet::CursorHint {
+            is_text_input: true,
+        };
+        assert_eq!(decode_packet(&encode_packet(&hint).unwrap()).unwrap(), hint);
     }
 
     #[test]

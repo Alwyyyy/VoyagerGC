@@ -40,20 +40,31 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -61,6 +72,8 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.roundToInt
@@ -72,12 +85,6 @@ private enum class MainTab(val label: String) {
     LIBRARY("Library"),
     DESKTOP("Desktop"),
     SETTINGS("Settings"),
-}
-
-private enum class MobileLaunchMode(val code: Int, val label: String) {
-    PRIVATE_MONITOR_OFF(0, "Private (Monitor Off)"),
-    GHOST_BACKGROUND(1, "Ghost (2nd Screen)"),
-    DESKTOP(2, "Desktop"),
 }
 
 private data class LibraryGameCard(
@@ -137,6 +144,13 @@ class MainActivity : ComponentActivity() {
         val h = nativeHandle
         if (nativeLoadedFlag && h != 0L) {
             VoyagerBridge.nativeSendMouse(h, dx, dy, absX, absY, isAbsolute, buttons, wheelY, wheelX)
+        }
+    }
+
+    private fun sendKeyboardToHost(text: String, vkCode: Int, modifiers: Int) {
+        val h = nativeHandle
+        if (nativeLoadedFlag && h != 0L) {
+            VoyagerBridge.nativeSendKeyboard(h, text, vkCode, modifiers)
         }
     }
 
@@ -281,6 +295,9 @@ class MainActivity : ComponentActivity() {
                 onSendMouse = { dx, dy, ax, ay, isAbs, btns, wy, wx ->
                     sendMouseToHost(dx, dy, ax, ay, isAbs, btns, wy, wx)
                 },
+                onSendKeyboard = { text, vkCode, modifiers ->
+                    sendKeyboardToHost(text, vkCode, modifiers)
+                },
                 onUpdateGamepadConfig = { cfg, inGame, dev, allowDesktopPointer ->
                     applyGamepadConfig(cfg, inGame, dev, allowDesktopPointer)
                 },
@@ -374,6 +391,7 @@ private fun VoyagerCloudApp(
     audioPlayer: AudioStreamPlayer,
     onSendOverlayGamepad: (MobileGamepadState) -> Unit,
     onSendMouse: (Int, Int, Int, Int, Boolean, Int, Int, Int) -> Unit,
+    onSendKeyboard: (String, Int, Int) -> Unit,
     onUpdateGamepadConfig: (GamepadConfig, Boolean, android.view.InputDevice?, Boolean) -> Unit,
     onGamepadRumble: (Int, Int) -> Unit,
     onMenuNavigation: (((Int) -> Boolean)?) -> Unit,
@@ -383,7 +401,10 @@ private fun VoyagerCloudApp(
     val panelHzInt = displayRefreshHz.roundToInt().coerceIn(30, 240)
     var view by remember { mutableStateOf(ConsoleView.MAIN) }
     var activeTab by remember { mutableStateOf(MainTab.HOME) }
-    var selectedMode by remember { mutableStateOf(MobileLaunchMode.PRIVATE_MONITOR_OFF) }
+    var isTouchMouseMode by remember { mutableStateOf(false) }
+    var hostCursorIsTextInput by remember { mutableStateOf(false) }
+    var keyboardPopupOpen by remember { mutableStateOf(false) }
+    val uiScope = rememberCoroutineScope()
     var videoAspect by remember { mutableFloatStateOf(16f / 9f) }
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val profilePrefs = remember { ctx.getSharedPreferences("voyager_prefs", Context.MODE_PRIVATE) }
@@ -455,12 +476,12 @@ private fun VoyagerCloudApp(
     }
 
     var activeGame by remember { mutableStateOf<LibraryGameCard?>(null) }
-    val allowDesktopPointer = view == ConsoleView.IN_GAME && activeGame == null
+    val allowDesktopPointer = view == ConsoleView.IN_GAME && isTouchMouseMode
     val gamepadConfig = mlSettings.toGamepadConfig()
-    LaunchedEffect(gamepadConfig, view, detectedGamepads, pauseOpen, editingControllerLayout, allowDesktopPointer) {
+    LaunchedEffect(gamepadConfig, view, detectedGamepads, pauseOpen, editingControllerLayout, keyboardPopupOpen, isTouchMouseMode, allowDesktopPointer) {
         onUpdateGamepadConfig(
             gamepadConfig,
-            view == ConsoleView.IN_GAME && !pauseOpen && !editingControllerLayout,
+            view == ConsoleView.IN_GAME && !pauseOpen && !editingControllerLayout && !keyboardPopupOpen && !isTouchMouseMode,
             detectedGamepads.firstOrNull(),
             allowDesktopPointer,
         )
@@ -656,6 +677,8 @@ private fun VoyagerCloudApp(
         val snapBeforeStop = videoDecoder.snapshotStats()
         launchId = null
         pauseOpen = false
+        keyboardPopupOpen = false
+        hostCursorIsTextInput = false
         showInGameStats = false
         if (nativeLoaded && sessionHandle != 0L) VoyagerBridge.nativeStopStream(sessionHandle)
         view = ConsoleView.MAIN
@@ -699,8 +722,9 @@ private fun VoyagerCloudApp(
         sessionStartedMs = 0L
     }
     androidx.activity.compose.BackHandler(enabled = editingControllerLayout) { editingControllerLayout = false }
-    androidx.activity.compose.BackHandler(enabled = !editingControllerLayout && view == ConsoleView.SPLASH_LOADING) { closeGame() }
-    androidx.activity.compose.BackHandler(enabled = !editingControllerLayout && view == ConsoleView.IN_GAME) {
+    androidx.activity.compose.BackHandler(enabled = !editingControllerLayout && keyboardPopupOpen) { keyboardPopupOpen = false }
+    androidx.activity.compose.BackHandler(enabled = !editingControllerLayout && !keyboardPopupOpen && view == ConsoleView.SPLASH_LOADING) { closeGame() }
+    androidx.activity.compose.BackHandler(enabled = !editingControllerLayout && !keyboardPopupOpen && view == ConsoleView.IN_GAME) {
         if (pauseOpen) closeGame() else {
             onSendOverlayGamepad(MobileGamepadState())
             pauseOpen = true
@@ -718,11 +742,14 @@ private fun VoyagerCloudApp(
         if (recentIds.size > 6) recentIds.removeAt(recentIds.lastIndex)
         launchId = game.id
         activeGame = game
+        isTouchMouseMode = false
+        keyboardPopupOpen = false
+        hostCursorIsTextInput = false
         splashStatus = "Launching ${game.title}..."
         view = ConsoleView.SPLASH_LOADING
         if (nativeLoaded && sessionHandle != 0L) {
             val (width, height) = if (mlSettings.isPhoneDisplayMode()) phoneSize() else 0 to 0
-            VoyagerBridge.nativeLaunchGame(sessionHandle, game.id, selectedMode.code, width, height)
+            VoyagerBridge.nativeLaunchGame(sessionHandle, game.id, 2, width, height)
         }
     }
 
@@ -898,6 +925,10 @@ private fun VoyagerCloudApp(
                 runOnUi { liveFps = fps }
             }
 
+            override fun onCursorTextHint(isTextInput: Boolean) {
+                runOnUi { hostCursorIsTextInput = isTextInput }
+            }
+
             override fun onRttMs(rttMs: Int) {
                 runOnUi { liveRttMs = rttMs }
             }
@@ -994,11 +1025,6 @@ private fun VoyagerCloudApp(
         MainTab.LIBRARY -> s.tabLibrary
         MainTab.DESKTOP -> s.tabDesktop
         MainTab.SETTINGS -> s.tabSettings
-    }
-    fun launchModeLabel(mode: MobileLaunchMode): String = when (mode) {
-        MobileLaunchMode.PRIVATE_MONITOR_OFF -> s.modePrivate
-        MobileLaunchMode.GHOST_BACKGROUND -> s.modeGhost
-        MobileLaunchMode.DESKTOP -> s.modeDesktop
     }
 
     CompositionLocalProvider(LocalVoyagerFocusColor provides accent) {
@@ -1327,7 +1353,7 @@ private fun VoyagerCloudApp(
                                                             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                                                 Text(s.streamQuality, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                                                                 Text(
-                                                                    text = "${mlSettings.framePacing.name} · ${launchModeLabel(selectedMode)}",
+                                                                    text = "${mlSettings.framePacing.name} · ${effectiveFpsCap}fps",
                                                                     color = muted,
                                                                     fontSize = 12.sp,
                                                                 )
@@ -1544,6 +1570,9 @@ private fun VoyagerCloudApp(
                                                         enabled = isOnline && sessionHandle != 0L,
                                                         onClick = {
                                                             activeGame = null
+                                                            isTouchMouseMode = true
+                                                            keyboardPopupOpen = false
+                                                            hostCursorIsTextInput = false
                                                             view = ConsoleView.IN_GAME
                                                             startStreamNow(sessionHandle)
                                                         },
@@ -1597,33 +1626,6 @@ private fun VoyagerCloudApp(
                                                     accent = accent,
                                                     muted = muted,
                                                 )
-
-                                                Column(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .clip(RoundedCornerShape(12.dp))
-                                                        .background(surface)
-                                                        .border(1.dp, border, RoundedCornerShape(12.dp))
-                                                        .padding(16.dp),
-                                                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                                                ) {
-                                                    Text(s.defaultLaunchMode, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                                                    MobileLaunchMode.entries.forEach { mode ->
-                                                        val active = selectedMode == mode
-                                                        Box(
-                                                            modifier = Modifier
-                                                                .fillMaxWidth()
-                                                                .heightIn(min = 46.dp)
-                                                                .clip(RoundedCornerShape(8.dp))
-                                                                .background(if (active) playGreen.copy(alpha = 0.25f) else surfaceElevated)
-                                                                .border(1.dp, if (active) accent else border, RoundedCornerShape(8.dp))
-                                                                .voyagerFocus().clickable { selectedMode = mode }
-                                                                .padding(horizontal = 14.dp, vertical = 11.dp),
-                                                        ) {
-                                                            Text(mode.label, color = if (active) accent else Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                                                        }
-                                                    }
-                                                }
 
                                                 Column(
                                                     modifier = Modifier
@@ -1931,33 +1933,6 @@ private fun VoyagerCloudApp(
                                     .background(surface)
                                     .border(1.dp, border, RoundedCornerShape(12.dp))
                                     .padding(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Text(s.launchMode, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                                MobileLaunchMode.entries.forEach { mode ->
-                                    val active = selectedMode == mode
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .heightIn(min = 46.dp)
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(if (active) playGreen.copy(alpha = 0.25f) else Color(0xFF181A1F))
-                                            .border(1.dp, if (active) accent else border, RoundedCornerShape(8.dp))
-                                            .voyagerFocus().clickable { selectedMode = mode }
-                                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                                    ) {
-                                        Text(launchModeLabel(mode), color = if (active) accent else Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                                    }
-                                }
-                            }
-
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(surface)
-                                    .border(1.dp, border, RoundedCornerShape(12.dp))
-                                    .padding(16.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Text("Playable on & Capabilities", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
@@ -2029,7 +2004,7 @@ private fun VoyagerCloudApp(
                         onLayoutChanged = { updateControllerLayout(it) },
                         editMode = editingControllerLayout,
                         onExitEditMode = { editingControllerLayout = false },
-                        showOnScreenControls = mlSettings.showOnScreenControls,
+                        showOnScreenControls = !isTouchMouseMode && mlSettings.showOnScreenControls,
                         onlyL3R3 = mlSettings.onlyL3R3,
                         showGuideButton = mlSettings.showGuideButton,
                         enableHaptic = mlSettings.onScreenHaptic,
@@ -2043,13 +2018,50 @@ private fun VoyagerCloudApp(
                         strings = s,
                         themePrimary = playGreen,
                         themeAccent = accent,
-                        touchscreenAsTrackpad = allowDesktopPointer && mlSettings.touchscreenAsTrackpad,
-                        remoteDesktopMouseMode = allowDesktopPointer && mlSettings.remoteDesktopMouseMode,
+                        touchscreenAsTrackpad = isTouchMouseMode && mlSettings.touchscreenAsTrackpad,
+                        remoteDesktopMouseMode = isTouchMouseMode && !mlSettings.touchscreenAsTrackpad,
+                        videoAspect = videoAspect,
+                        stretchToFullscreen = mlSettings.stretchToFullscreen,
                         onGamepadState = onSendOverlayGamepad,
                         onMouseInput = { dx, dy, ax, ay, isAbs, btns, wy ->
-                            if (allowDesktopPointer) onSendMouse(dx, dy, ax, ay, isAbs, btns, wy, 0)
+                            if (isTouchMouseMode) onSendMouse(dx, dy, ax, ay, isAbs, btns, wy, 0)
+                        },
+                        onDirectTapComplete = {
+                            if (isTouchMouseMode && !keyboardPopupOpen) {
+                                uiScope.launch {
+                                    if (hostCursorIsTextInput) {
+                                        keyboardPopupOpen = true
+                                    } else {
+                                        delay(220L)
+                                        if (isTouchMouseMode && hostCursorIsTextInput && !pauseOpen) {
+                                            keyboardPopupOpen = true
+                                        }
+                                    }
+                                }
+                            }
                         },
                     )
+
+                    if (isTouchMouseMode && !pauseOpen && !editingControllerLayout && !keyboardPopupOpen) {
+                        FloatingKeyboardTrigger(
+                            accent = accent,
+                            modifier = Modifier
+                                .align(Alignment.CenterEnd)
+                                .windowInsetsPadding(WindowInsets.displayCutout)
+                                .padding(end = 12.dp),
+                            onClick = { keyboardPopupOpen = true },
+                        )
+                    }
+
+                    if (keyboardPopupOpen && !pauseOpen) {
+                        RemoteKeyboardOverlay(
+                            placeholder = s.keyboardHintPlaceholder,
+                            accent = accent,
+                            accentInk = accentInk,
+                            onSendKeyboard = onSendKeyboard,
+                            onDismiss = { keyboardPopupOpen = false },
+                        )
+                    }
 
                     val pacerLabel = when (mlSettings.framePacing) {
                         FramePacingMode.MIN_LATENCY -> "Raw"
@@ -2092,14 +2104,25 @@ private fun VoyagerCloudApp(
                             strings = s,
                             settings = mlSettings,
                             statsOn = showInGameStats,
+                            isTouchMouseMode = isTouchMouseMode,
                             background = bg,
                             accent = accent,
                             accentInk = accentInk,
+                            onSelectTouchMouseMode = { touchMode ->
+                                isTouchMouseMode = touchMode
+                                if (!touchMode) keyboardPopupOpen = false
+                                onSendOverlayGamepad(MobileGamepadState())
+                            },
+                            onOpenKeyboard = {
+                                pauseOpen = false
+                                keyboardPopupOpen = true
+                            },
                             onSettingsChange = { updateSettings(it) },
                             onToggleStats = { showInGameStats = it },
                             onResume = { pauseOpen = false },
                             onEdit = {
                                 pauseOpen = false
+                                isTouchMouseMode = false
                                 editingControllerLayout = true
                             },
                             onExit = { closeGame() },
@@ -2739,6 +2762,178 @@ private fun ProfileAvatar(bitmap: android.graphics.Bitmap?, background: Color) {
                 topLeft = androidx.compose.ui.geometry.Offset(center.x - 0.34f * edge, 0.69f * edge),
                 size = androidx.compose.ui.geometry.Size(0.68f * edge, 0.67f * edge),
             )
+        }
+    }
+}
+
+@Composable
+private fun FloatingKeyboardTrigger(
+    accent: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = modifier
+            .size(44.dp)
+            .clip(CircleShape)
+            .background(Color(0x9910141E))
+            .border(1.dp, accent.copy(alpha = 0.55f), CircleShape)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(modifier = Modifier.size(22.dp)) {
+            val stroke = Stroke(width = 1.8.dp.toPx())
+            drawRoundRect(
+                color = Color.White.copy(alpha = 0.92f),
+                topLeft = Offset(1f, size.height * 0.2f),
+                size = Size(size.width - 2f, size.height * 0.62f),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(4f, 4f),
+                style = stroke,
+            )
+            // Compact key dots + spacebar
+            val dotY1 = size.height * 0.38f
+            val dotY2 = size.height * 0.54f
+            for (i in 0..3) {
+                val x = size.width * (0.22f + i * 0.185f)
+                drawCircle(Color.White.copy(alpha = 0.9f), radius = 1.5f, center = Offset(x, dotY1))
+            }
+            drawLine(
+                color = Color.White.copy(alpha = 0.9f),
+                start = Offset(size.width * 0.28f, dotY2 + 2.5f),
+                end = Offset(size.width * 0.72f, dotY2 + 2.5f),
+                strokeWidth = 2f,
+            )
+        }
+    }
+}
+
+@Composable
+private fun RemoteKeyboardOverlay(
+    placeholder: String,
+    accent: Color,
+    accentInk: Color,
+    onSendKeyboard: (text: String, vkCode: Int, modifiers: Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sentinel = "\u200B"
+    var field by remember { mutableStateOf(TextFieldValue(sentinel, TextRange(1))) }
+    val focusRequester = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
+
+    LaunchedEffect(Unit) {
+        delay(60L)
+        runCatching { focusRequester.requestFocus() }
+        keyboardController?.show()
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .imePadding(),
+        contentAlignment = Alignment.BottomCenter,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Color(0xEB0E121B))
+                .border(1.dp, Color.White.copy(alpha = 0.14f))
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(40.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0xFF1A202D))
+                        .border(1.dp, accent.copy(alpha = 0.65f), RoundedCornerShape(8.dp))
+                        .padding(horizontal = 12.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    if (field.text == sentinel) {
+                        Text(placeholder, color = Color(0xFF94A3B8), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    BasicTextField(
+                        value = field,
+                        onValueChange = { next ->
+                            val raw = next.text
+                            if (raw.isEmpty()) {
+                                // User pressed Backspace on the sentinel character.
+                                onSendKeyboard("", VoyagerBridge.VK_BACK, 0)
+                            } else {
+                                val typed = raw.replace(sentinel, "")
+                                if (typed.isNotEmpty()) {
+                                    onSendKeyboard(typed, 0, 0)
+                                }
+                            }
+                            field = TextFieldValue(sentinel, TextRange(1))
+                        },
+                        singleLine = true,
+                        textStyle = TextStyle(color = Color.White, fontSize = 14.sp),
+                        cursorBrush = SolidColor(accent),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                        keyboardActions = KeyboardActions(
+                            onSend = { onSendKeyboard("", VoyagerBridge.VK_RETURN, 0) },
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(focusRequester),
+                    )
+                }
+                Button(
+                    onClick = {
+                        keyboardController?.hide()
+                        onDismiss()
+                    },
+                    modifier = Modifier.height(40.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = accentInk),
+                    shape = RoundedCornerShape(8.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                ) {
+                    Text("Done", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                val quickKeys = listOf(
+                    Triple("Esc", VoyagerBridge.VK_ESCAPE, 0),
+                    Triple("Tab", VoyagerBridge.VK_TAB, 0),
+                    Triple("Enter", VoyagerBridge.VK_RETURN, 0),
+                    Triple("⌫", VoyagerBridge.VK_BACK, 0),
+                    Triple("Del", VoyagerBridge.VK_DELETE, 0),
+                    Triple("←", VoyagerBridge.VK_LEFT, 0),
+                    Triple("↑", VoyagerBridge.VK_UP, 0),
+                    Triple("↓", VoyagerBridge.VK_DOWN, 0),
+                    Triple("→", VoyagerBridge.VK_RIGHT, 0),
+                    Triple("Ctrl+A", 0x41, 1),
+                    Triple("Ctrl+C", 0x43, 1),
+                    Triple("Ctrl+V", 0x56, 1),
+                )
+                for ((label, vk, mod) in quickKeys) {
+                    Box(
+                        modifier = Modifier
+                            .height(34.dp)
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(Color(0xFF1F2636))
+                            .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(7.dp))
+                            .clickable { onSendKeyboard("", vk, mod) }
+                            .padding(horizontal = 11.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(label, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
         }
     }
 }

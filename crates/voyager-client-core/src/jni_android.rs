@@ -13,7 +13,7 @@ use voyager_protocol::audio_codec::decode_ima_adpcm;
 use voyager_protocol::device::DeviceProfile;
 use voyager_protocol::library::LaunchMode;
 use voyager_protocol::media::{FrameReassembler, VideoCodecFormat};
-use voyager_protocol::packet::{GamepadState, MouseState, Packet};
+use voyager_protocol::packet::{GamepadState, KeyboardEvent, MouseState, Packet};
 use voyager_protocol::pairing::PairingTicket;
 use voyager_transport::crypto::{PeerRole, SessionCipher};
 use voyager_transport::lan_beacon::discover_lan_host;
@@ -38,6 +38,7 @@ enum ClientCommand {
     StopStream,
     Gamepad(GamepadState),
     Mouse(MouseState),
+    Keyboard(KeyboardEvent),
     Stop,
 }
 
@@ -380,6 +381,7 @@ pub extern "system" fn Java_dev_alwyyyy_voyagergc_VoyagerBridge_nativeStartSessi
             let mut previous_rtt_sample_ms: Option<f32> = None;
             let mut pad_seq = 0u32;
             let mut mouse_seq = 0u32;
+            let mut key_seq = 0u32;
             let mut telemetry_tick = tokio::time::interval(Duration::from_secs(1));
             telemetry_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             let mut fps_counter = 0i32;
@@ -599,6 +601,12 @@ pub extern "system" fn Java_dev_alwyyyy_voyagergc_VoyagerBridge_nativeStartSessi
                                     send_active_packet(&endpoint, udp_peer, relay_conn.as_ref(), &Packet::MouseInput { seq: mouse_seq, state }).await;
                                 }
                             }
+                            Some(ClientCommand::Keyboard(event)) => {
+                                if active_stream.is_some() {
+                                    key_seq = key_seq.wrapping_add(1);
+                                    send_active_packet(&endpoint, udp_peer, relay_conn.as_ref(), &Packet::KeyboardInput { seq: key_seq, event }).await;
+                                }
+                            }
                             Some(ClientCommand::Gamepad(state)) => {
                                 pad_seq = pad_seq.wrapping_add(1);
                                 send_active_packet(&endpoint, udp_peer, relay_conn.as_ref(), &Packet::GamepadInput { seq: pad_seq, state }).await;
@@ -776,6 +784,16 @@ pub extern "system" fn Java_dev_alwyyyy_voyagergc_VoyagerBridge_nativeStartSessi
                                     "onGamepadRumble",
                                     "(II)V",
                                     &[JValue::Int(i32::from(low_freq)), JValue::Int(i32::from(high_freq))],
+                                );
+                            }
+                        }
+                        Packet::CursorHint { is_text_input } if active_stream.is_some() => {
+                            if let Ok(mut env) = jvm.attach_current_thread() {
+                                let _ = env.call_method(
+                                    cb_ref.as_obj(),
+                                    "onCursorTextHint",
+                                    "(Z)V",
+                                    &[JValue::Bool(if is_text_input { 1 } else { 0 })],
                                 );
                             }
                         }
@@ -980,6 +998,30 @@ pub extern "system" fn Java_dev_alwyyyy_voyagergc_VoyagerBridge_nativeSendMouse(
         buttons: (buttons & 0x1f) as u8,
         wheel_y: signed(wheel_y),
         wheel_x: signed(wheel_x),
+    }));
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_alwyyyy_voyagergc_VoyagerBridge_nativeSendKeyboard<'a>(
+    mut env: JNIEnv<'a>,
+    _class: JClass<'a>,
+    handle_ptr: jlong,
+    text: JString<'a>,
+    vk_code: jint,
+    modifiers: jint,
+) {
+    if handle_ptr == 0 {
+        return;
+    }
+    let handle = unsafe { &*(handle_ptr as *const SessionHandle) };
+    let text_str = env
+        .get_string(&text)
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let _ = handle.tx.send(ClientCommand::Keyboard(KeyboardEvent {
+        text: text_str,
+        vk_code: vk_code.clamp(0, u16::MAX.into()) as u16,
+        modifiers: (modifiers & 0x07) as u8,
     }));
 }
 

@@ -1,7 +1,7 @@
 use tracing::debug;
 #[cfg(windows)]
 use tracing::{info, warn};
-use voyager_protocol::packet::{GamepadState, MouseState};
+use voyager_protocol::packet::{GamepadState, KeyboardEvent, MouseState};
 
 /// Binary report layout matching ViGEmBus `XUSB_REPORT` for Xbox 360 virtual controller injection.
 #[repr(C)]
@@ -63,10 +63,20 @@ impl VirtualGamepadBridge {
         }
     }
 
+    /// Connects and plugs in a virtual Xbox 360 controller ahead of time so non-Steam games
+    /// that only enumerate XInput/DirectInput devices at startup detect it immediately.
+    pub fn pre_connect(&mut self) {
+        #[cfg(windows)]
+        self.ensure_vigem_plugged();
+    }
+
     /// Lazily connects and plugs in a virtual Xbox 360 controller on first input packet.
     #[cfg(windows)]
     fn ensure_vigem_plugged(&mut self) {
-        if !self.vigem_enabled || self.vigem_attempted {
+        if !self.vigem_enabled || self.vigem_target.is_some() {
+            return;
+        }
+        if self.vigem_attempted {
             return;
         }
         self.vigem_attempted = true;
@@ -80,7 +90,10 @@ impl VirtualGamepadBridge {
                         info!("ViGEmBus virtual Xbox 360 controller plugged in");
                         self.vigem_target = Some(ActiveVigemTarget { target });
                     }
-                    Err(err) => warn!("ViGEmBus target.plugin() failed: {:?}", err),
+                    Err(err) => {
+                        warn!("ViGEmBus target.plugin() failed: {:?}", err);
+                        self.vigem_attempted = false;
+                    }
                 }
             }
             Err(err) => warn!("ViGEmBus Client::connect() unavailable: {:?}", err),
@@ -232,7 +245,7 @@ mod mouse_win32 {
 
     #[link(name = "user32")]
     extern "system" {
-        fn SendInput(count: u32, inputs: *const Input, size: i32) -> u32;
+        pub(super) fn SendInput(count: u32, inputs: *const core::ffi::c_void, size: i32) -> u32;
     }
 
     struct Batch {
@@ -302,7 +315,7 @@ mod mouse_win32 {
         let sent = unsafe {
             SendInput(
                 batch.len as u32,
-                batch.inputs.as_ptr(),
+                batch.inputs.as_ptr().cast(),
                 std::mem::size_of::<Input>() as i32,
             )
         };
@@ -352,6 +365,178 @@ mod mouse_win32 {
 
 #[cfg(windows)]
 use mouse_win32::send_mouse;
+
+#[derive(Default)]
+pub struct KeyboardBridge {
+    last_seq: Option<u32>,
+}
+
+impl KeyboardBridge {
+    pub fn apply(&mut self, seq: u32, event: &KeyboardEvent) {
+        if self.last_seq.is_some_and(|last| {
+            let distance = seq.wrapping_sub(last);
+            distance == 0 || distance >= (1 << 31)
+        }) {
+            return;
+        }
+        self.last_seq = Some(seq);
+        send_keyboard(event);
+    }
+
+    pub fn reset(&mut self) {
+        self.last_seq = None;
+    }
+}
+
+#[cfg(not(windows))]
+fn send_keyboard(_event: &KeyboardEvent) {}
+
+#[cfg(not(windows))]
+pub fn is_cursor_ibeam() -> bool {
+    false
+}
+
+#[cfg(windows)]
+mod keyboard_win32 {
+    use voyager_protocol::packet::KeyboardEvent;
+
+    const INPUT_KEYBOARD: u32 = 1;
+    const KEYEVENTF_KEYUP: u32 = 0x0002;
+    const KEYEVENTF_UNICODE: u32 = 0x0004;
+    const CURSOR_SHOWING: u32 = 0x0000_0001;
+    const IDC_IBEAM: usize = 32513;
+
+    const VK_CONTROL: u16 = 0x11;
+    const VK_SHIFT: u16 = 0x10;
+    const VK_MENU: u16 = 0x12;
+
+    #[derive(Clone, Copy, Default)]
+    #[repr(C)]
+    struct KeybdInput {
+        w_vk: u16,
+        w_scan: u16,
+        dw_flags: u32,
+        time: u32,
+        dw_extra_info: usize,
+    }
+
+    #[derive(Clone, Copy)]
+    #[repr(C)]
+    union InputUnion {
+        kbd: KeybdInput,
+        #[allow(dead_code)]
+        mouse: super::mouse_win32::MouseInput,
+    }
+
+    #[derive(Clone, Copy)]
+    #[repr(C)]
+    struct InputKbd {
+        kind: u32,
+        data: InputUnion,
+    }
+
+    #[repr(C)]
+    struct Point {
+        x: i32,
+        y: i32,
+    }
+
+    #[repr(C)]
+    struct CursorInfo {
+        cb_size: u32,
+        flags: u32,
+        h_cursor: isize,
+        pt_screen_pos: Point,
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetCursorInfo(pci: *mut CursorInfo) -> i32;
+        fn LoadCursorW(h_instance: isize, lp_cursor_name: usize) -> isize;
+    }
+
+    fn kbd_event(vk: u16, scan: u16, flags: u32) -> InputKbd {
+        InputKbd {
+            kind: INPUT_KEYBOARD,
+            data: InputUnion {
+                kbd: KeybdInput {
+                    w_vk: vk,
+                    w_scan: scan,
+                    dw_flags: flags,
+                    time: 0,
+                    dw_extra_info: 0,
+                },
+            },
+        }
+    }
+
+    pub(super) fn send_keyboard(event: &KeyboardEvent) {
+        let mut inputs: Vec<InputKbd> = Vec::new();
+        let mods = [
+            (KeyboardEvent::MOD_CTRL, VK_CONTROL),
+            (KeyboardEvent::MOD_SHIFT, VK_SHIFT),
+            (KeyboardEvent::MOD_ALT, VK_MENU),
+        ];
+
+        if event.vk_code != 0 {
+            for (bit, vk) in mods {
+                if event.modifiers & bit != 0 {
+                    inputs.push(kbd_event(vk, 0, 0));
+                }
+            }
+            inputs.push(kbd_event(event.vk_code, 0, 0));
+            inputs.push(kbd_event(event.vk_code, 0, KEYEVENTF_KEYUP));
+            for (bit, vk) in mods.into_iter().rev() {
+                if event.modifiers & bit != 0 {
+                    inputs.push(kbd_event(vk, 0, KEYEVENTF_KEYUP));
+                }
+            }
+        }
+
+        for unit in event.text.encode_utf16() {
+            if unit == b'\n' as u16 || unit == b'\r' as u16 {
+                inputs.push(kbd_event(0x0D, 0, 0));
+                inputs.push(kbd_event(0x0D, 0, KEYEVENTF_KEYUP));
+            } else {
+                inputs.push(kbd_event(0, unit, KEYEVENTF_UNICODE));
+                inputs.push(kbd_event(0, unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP));
+            }
+        }
+
+        if !inputs.is_empty() {
+            // Confirm InputKbd size matches mouse_win32::Input (Win32 INPUT struct size).
+            let stride = std::mem::size_of::<super::mouse_win32::Input>() as i32;
+            debug_assert_eq!(std::mem::size_of::<InputKbd>() as i32, stride);
+            unsafe {
+                super::mouse_win32::SendInput(inputs.len() as u32, inputs.as_ptr().cast(), stride);
+            }
+        }
+    }
+
+    pub fn is_cursor_ibeam() -> bool {
+        unsafe {
+            let ibeam = LoadCursorW(0, IDC_IBEAM);
+            if ibeam == 0 {
+                return false;
+            }
+            let mut info = CursorInfo {
+                cb_size: std::mem::size_of::<CursorInfo>() as u32,
+                flags: 0,
+                h_cursor: 0,
+                pt_screen_pos: Point { x: 0, y: 0 },
+            };
+            if GetCursorInfo(&mut info) == 0 {
+                return false;
+            }
+            (info.flags & CURSOR_SHOWING) != 0 && info.h_cursor == ibeam
+        }
+    }
+}
+
+#[cfg(windows)]
+pub use keyboard_win32::is_cursor_ibeam;
+#[cfg(windows)]
+use keyboard_win32::send_keyboard;
 
 #[cfg(test)]
 mod tests {

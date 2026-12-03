@@ -316,24 +316,30 @@ async fn run_host(
             let mut manual_stream_bitrate = None;
             let mut owner = String::new();
             let mut mouse = input::MouseBridge::default();
+            let mut keyboard = input::KeyboardBridge::default();
+            let mut last_cursor_ibeam = false;
             let mut mouse_peer = None;
             let mut stream_target: Option<ReplyTarget> = None;
             let mut last_seen = std::time::Instant::now();
             let mut controller_released = false;
-            let mut watchdog = tokio::time::interval(Duration::from_secs(1));
+            let mut watchdog = tokio::time::interval(Duration::from_millis(400));
             loop {
                 let (packet, target) = tokio::select! {
                     _ = stream_stop_rx.changed() => {
                         if let Some(task) = launch_task.take() { task.abort(); }
                         state_loop.clear_stream().await;
                         mouse.reset();
+                        keyboard.reset();
+                        last_cursor_ibeam = false;
                         if let Some(target) = stream_target.take() {
                             let _ = target.send_packet(&ep_loop,
                                 &Packet::SessionStateUpdate(SessionState::Stopped)).await;
                         }
                         mouse_peer = None;
                         owner.clear();
-                        drop(owned.take());
+                        if let Some(g) = owned.take() {
+                            tokio::task::spawn_blocking(move || drop(g));
+                        }
                         phone_display.take();
                         continue;
                     }
@@ -356,21 +362,36 @@ async fn run_host(
                         continue;
                     }
                     _ = watchdog.tick() => {
-                        if mouse_peer.is_some() && (!state_loop.stream_active.load(Ordering::SeqCst)
+                        let stream_on = state_loop.stream_active.load(Ordering::SeqCst);
+                        if stream_on {
+                            let ibeam = input::is_cursor_ibeam();
+                            if ibeam != last_cursor_ibeam {
+                                last_cursor_ibeam = ibeam;
+                                if let Some(ref st) = stream_target {
+                                    let _ = st.send_packet(&ep_loop, &Packet::CursorHint { is_text_input: ibeam }).await;
+                                }
+                            }
+                        }
+                        if mouse_peer.is_some() && (!stream_on
                             || last_seen.elapsed() >= Duration::from_secs(4)) {
                             mouse.reset();
                         }
-                        if !owner.is_empty() && !controller_released && last_seen.elapsed() >= Duration::from_secs(4) {
+                        let disconnect_grace = if stream_on { Duration::from_secs(15) } else { Duration::from_secs(4) };
+                        if !owner.is_empty() && !controller_released && last_seen.elapsed() >= disconnect_grace {
                             state_loop.gamepad.lock().await.disconnect();
                             controller_released = true;
                         }
                         if !owner.is_empty() && last_seen.elapsed() >= Duration::from_secs(180) {
                             if let Some(task) = launch_task.take() { task.abort(); }
                             state_loop.clear_stream().await;
-                            drop(owned.take());
+                            if let Some(g) = owned.take() {
+                                tokio::task::spawn_blocking(move || drop(g));
+                            }
                             phone_display.take();
                             mouse_peer = None;
                             stream_target = None;
+                            keyboard.reset();
+                            last_cursor_ibeam = false;
                             owner.clear();
                         }
                         continue;
@@ -558,19 +579,26 @@ async fn run_host(
                             }
                             if let Some(task) = launch_task.take() { task.abort(); }
                             state_loop.clear_stream().await;
-                            drop(owned.take());
+                            if let Some(g) = owned.take() {
+                                tokio::task::spawn_blocking(move || drop(g));
+                            }
                             phone_display.take();
                             if let Some((width,height))=launch_display{
                                 phone_display.get_or_insert_with(display::PhoneDisplay::default).apply(width,height);
                             }
+                            let mode = LaunchMode::Desktop;
                             let started = std::time::SystemTime::now();
                             owner = peer_label.clone();
                             stream_target = Some(target.clone());
                             last_seen = std::time::Instant::now();
+                            // Plug virtual Xbox 360 controller BEFORE spawning the game so non-Steam
+                            // games that only scan XInput/DirectInput on startup see it immediately.
+                            state_loop.gamepad.lock().await.pre_connect();
+                            controller_released = false;
                             let audio_cfg = audio::AudioCaptureConfig::low_latency_stereo(mode);
                             info!(
-                                "Launching '{}' in {:?} (audio={:?}, {}Hz)",
-                                game.title, mode, audio_cfg.isolation, audio_cfg.sample_rate_hz
+                                "Launching '{}' (desktop capture, audio={:?}, {}Hz)",
+                                game.title, audio_cfg.isolation, audio_cfg.sample_rate_hz
                             );
                             *state_loop.active_guard.lock().await =
                                 Some(display::DisplayWatchdogGuard::enter(mode));
@@ -579,7 +607,7 @@ async fn run_host(
                             state_loop
                                 .push_event(
                                     "INFO",
-                                    format!("Launching '{}' ({:?}) for {}", game.title, mode, peer_label),
+                                    format!("Launching '{}' for {}", game.title, peer_label),
                                 )
                                 .await;
 
@@ -591,9 +619,10 @@ async fn run_host(
                             )).await;
                             match launcher::spawn_launch_target(&game) {
                                 Ok(child) => {
+                                    let child_pid = child.as_ref().map(std::process::Child::id);
                                     owned = Some(launcher::SessionGame::new(child, &game, started));
                                     launch_task = Some(tokio::spawn(async move {
-                                        let ready = launcher::wait_for_game_window(&game).await;
+                                        let ready = launcher::wait_for_game_window(&game, child_pid).await;
                                         (game, mode, target, ready)
                                     }));
                                 }
@@ -632,6 +661,8 @@ async fn run_host(
                         if owner != peer_label {
                             state_loop.gamepad.lock().await.disconnect();
                         }
+                        state_loop.gamepad.lock().await.pre_connect();
+                        controller_released = false;
                         mouse_peer = Some(peer_label.clone());
                         stream_target = Some(target.clone());
                         owner = peer_label.clone();
@@ -722,10 +753,14 @@ async fn run_host(
                         if let Some(task) = launch_task.take() { task.abort(); }
                         state_loop.clear_stream().await;
                         mouse.reset();
+                        keyboard.reset();
+                        last_cursor_ibeam = false;
                         mouse_peer = None;
                         stream_target = None;
                         owner.clear();
-                        drop(owned.take());
+                        if let Some(g) = owned.take() {
+                            tokio::task::spawn_blocking(move || drop(g));
+                        }
                         phone_display.take();
                         let _ = target.send_packet(&ep_loop,
                             &Packet::SessionStateUpdate(SessionState::Library)).await;
@@ -734,6 +769,16 @@ async fn run_host(
                     Packet::MouseInput { seq, state } => {
                         if mouse_peer.as_ref() == Some(&peer_label) && state_loop.stream_active.load(Ordering::SeqCst) {
                             mouse.apply(seq, state);
+                            let ibeam = input::is_cursor_ibeam();
+                            if ibeam != last_cursor_ibeam {
+                                last_cursor_ibeam = ibeam;
+                                let _ = target.send_packet(&ep_loop, &Packet::CursorHint { is_text_input: ibeam }).await;
+                            }
+                        }
+                    }
+                    Packet::KeyboardInput { seq, event } => {
+                        if owner == peer_label && state_loop.stream_active.load(Ordering::SeqCst) {
+                            keyboard.apply(seq, &event);
                         }
                     }
                     Packet::GamepadInput { seq, state: gp_state } => {

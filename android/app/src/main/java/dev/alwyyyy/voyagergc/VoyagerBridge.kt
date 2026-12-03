@@ -34,6 +34,7 @@ interface VoyagerSessionCallback {
     fun onStreamStatsJson(json: String) {}
     fun onPairingTicketRefreshed(uri: String) {}
     fun onGamepadRumble(lowFreq: Int, highFreq: Int) {}
+    fun onCursorTextHint(isTextInput: Boolean) {}
 }
 
 /**
@@ -214,6 +215,23 @@ object VoyagerBridge {
         buttons: Int,
         wheelY: Int,
         wheelX: Int,
+    )
+
+    const val VK_BACK = 0x08
+    const val VK_TAB = 0x09
+    const val VK_RETURN = 0x0D
+    const val VK_ESCAPE = 0x1B
+    const val VK_LEFT = 0x25
+    const val VK_UP = 0x26
+    const val VK_RIGHT = 0x27
+    const val VK_DOWN = 0x28
+    const val VK_DELETE = 0x2E
+
+    external fun nativeSendKeyboard(
+        handle: Long,
+        text: String,
+        vkCode: Int,
+        modifiers: Int,
     )
 
     external fun nativeStopSession(handle: Long)

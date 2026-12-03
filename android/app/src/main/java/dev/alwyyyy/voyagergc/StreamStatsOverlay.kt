@@ -120,9 +120,12 @@ internal fun InGameSettingsScreen(
     strings: VoyagerStrings,
     settings: MoonlightSettingsState,
     statsOn: Boolean,
+    isTouchMouseMode: Boolean,
     background: Color,
     accent: Color,
     accentInk: Color,
+    onSelectTouchMouseMode: (Boolean) -> Unit,
+    onOpenKeyboard: () -> Unit,
     onSettingsChange: (MoonlightSettingsState) -> Unit,
     onToggleStats: (Boolean) -> Unit,
     onResume: () -> Unit,
@@ -151,8 +154,50 @@ internal fun InGameSettingsScreen(
                 Column(
                     modifier = Modifier.weight(1f).fillMaxWidth()
                         .verticalScroll(rememberScrollState()).padding(vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
+                    Text(
+                        text = strings.controlModeTitle,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White.copy(alpha = 0.78f),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        val ctrlSelected = !isTouchMouseMode
+                        Button(
+                            onClick = { onSelectTouchMouseMode(false) },
+                            modifier = Modifier.weight(1f).height(44.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (ctrlSelected) accent else Color(0xFF1F2430),
+                                contentColor = if (ctrlSelected) accentInk else Color.White,
+                            ),
+                            shape = RoundedCornerShape(10.dp),
+                        ) {
+                            Text(strings.controlModeController, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        }
+                        Button(
+                            onClick = { onSelectTouchMouseMode(true) },
+                            modifier = Modifier.weight(1f).height(44.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (isTouchMouseMode) accent else Color(0xFF1F2430),
+                                contentColor = if (isTouchMouseMode) accentInk else Color.White,
+                            ),
+                            shape = RoundedCornerShape(10.dp),
+                        ) {
+                            Text(strings.controlModeTouchMouse, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = onOpenKeyboard,
+                        modifier = Modifier.fillMaxWidth().height(42.dp),
+                        shape = RoundedCornerShape(10.dp),
+                    ) {
+                        Text(strings.openKeyboardBtn, fontWeight = FontWeight.SemiBold)
+                    }
+                    HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
                     PauseSensitivity(strings.inGameTouchSensitivity, settings.cameraSensitivity, accent) {
                         onSettingsChange(settings.copy(cameraSensitivity = it))
                     }

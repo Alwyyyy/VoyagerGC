@@ -123,8 +123,11 @@ fun VirtualGamepadOverlay(
     themeAccent: Color = Color(0xFF38BDF8),
     touchscreenAsTrackpad: Boolean = false,
     remoteDesktopMouseMode: Boolean = false,
+    videoAspect: Float = 16f / 9f,
+    stretchToFullscreen: Boolean = false,
     onGamepadState: (MobileGamepadState) -> Unit,
     onMouseInput: (dx: Int, dy: Int, absX: Int, absY: Int, isAbsolute: Boolean, buttons: Int, wheelY: Int) -> Unit = { _, _, _, _, _, _, _ -> },
+    onDirectTapComplete: () -> Unit = {},
 ) {
     val state = remember { MobileGamepadState() }
     var manualButtonsMask by remember { mutableIntStateOf(0) }
@@ -330,7 +333,10 @@ fun VirtualGamepadOverlay(
             TouchMouseCanvas(
                 modifier = Modifier.fillMaxSize(),
                 directDesktopMode = remoteDesktopMouseMode,
+                videoAspect = videoAspect,
+                stretchToFullscreen = stretchToFullscreen,
                 onMouseInput = onMouseInput,
+                onDirectTapComplete = onDirectTapComplete,
             )
         }
 
@@ -1292,13 +1298,17 @@ fun ControllerActionIcon(
 private fun TouchMouseCanvas(
     modifier: Modifier,
     directDesktopMode: Boolean,
+    videoAspect: Float,
+    stretchToFullscreen: Boolean,
     onMouseInput: (dx: Int, dy: Int, absX: Int, absY: Int, isAbsolute: Boolean, buttons: Int, wheelY: Int) -> Unit,
+    onDirectTapComplete: () -> Unit,
 ) {
     val tapSlopPx = with(LocalDensity.current) { 12.dp.toPx() }
     val scrollStepPx = with(LocalDensity.current) { 26.dp.toPx() }
+    val latestDirectTapComplete by rememberUpdatedState(onDirectTapComplete)
 
     Box(
-        modifier = modifier.pointerInput(directDesktopMode) {
+        modifier = modifier.pointerInput(directDesktopMode, videoAspect, stretchToFullscreen) {
             awaitEachGesture {
                 val firstDown = awaitFirstDown(requireUnconsumed = true)
                 val downTime = firstDown.uptimeMillis
@@ -1310,19 +1320,45 @@ private fun TouchMouseCanvas(
                 var carryScroll = 0f
                 var twoFingerPrevY: Float? = null
                 var directHeld = false
+                var longPressFired = false
 
                 fun toAbs(pos: Offset): Pair<Int, Int> {
-                    val w = size.width.coerceAtLeast(1)
-                    val h = size.height.coerceAtLeast(1)
-                    val ax = ((pos.x / w) * 65535f).roundToInt().coerceIn(0, 65535)
-                    val ay = ((pos.y / h) * 65535f).roundToInt().coerceIn(0, 65535)
+                    val boxW = size.width.coerceAtLeast(1).toFloat()
+                    val boxH = size.height.coerceAtLeast(1).toFloat()
+                    val vidW: Float
+                    val vidH: Float
+                    val vidLeft: Float
+                    val vidTop: Float
+                    if (stretchToFullscreen || videoAspect <= 0.1f) {
+                        vidW = boxW
+                        vidH = boxH
+                        vidLeft = 0f
+                        vidTop = 0f
+                    } else {
+                        val boxAspect = boxW / boxH
+                        if (boxAspect > videoAspect) {
+                            vidH = boxH
+                            vidW = boxH * videoAspect
+                            vidLeft = (boxW - vidW) * 0.5f
+                            vidTop = 0f
+                        } else {
+                            vidW = boxW
+                            vidH = boxW / videoAspect
+                            vidLeft = 0f
+                            vidTop = (boxH - vidH) * 0.5f
+                        }
+                    }
+                    val nx = ((pos.x - vidLeft) / vidW.coerceAtLeast(1f)).coerceIn(0f, 1f)
+                    val ny = ((pos.y - vidTop) / vidH.coerceAtLeast(1f)).coerceIn(0f, 1f)
+                    val ax = (nx * 65535f).roundToInt().coerceIn(0, 65535)
+                    val ay = (ny * 65535f).roundToInt().coerceIn(0, 65535)
                     return ax to ay
                 }
 
                 if (directDesktopMode) {
+                    // Move cursor immediately; press left button once user begins dragging or releases short tap.
                     val (ax, ay) = toAbs(firstDown.position)
-                    directHeld = true
-                    onMouseInput(0, 0, ax, ay, true, VoyagerBridge.MOUSE_LEFT, 0)
+                    onMouseInput(0, 0, ax, ay, true, 0, 0)
                 }
 
                 var lastReleasePos = firstDown.position
@@ -1363,7 +1399,16 @@ private fun TouchMouseCanvas(
 
                         if (directDesktopMode) {
                             val (ax, ay) = toAbs(cur.position)
-                            onMouseInput(0, 0, ax, ay, true, VoyagerBridge.MOUSE_LEFT, 0)
+                            if (!directHeld && travel >= tapSlopPx) {
+                                directHeld = true
+                                onMouseInput(0, 0, ax, ay, true, VoyagerBridge.MOUSE_LEFT, 0)
+                            } else if (directHeld) {
+                                onMouseInput(0, 0, ax, ay, true, VoyagerBridge.MOUSE_LEFT, 0)
+                            } else if (!longPressFired && (cur.uptimeMillis - downTime) >= 480L && travel < tapSlopPx) {
+                                longPressFired = true
+                                onMouseInput(0, 0, ax, ay, true, VoyagerBridge.MOUSE_RIGHT, 0)
+                                onMouseInput(0, 0, ax, ay, true, 0, 0)
+                            }
                         } else {
                             carryX += delta.x * 1.45f
                             carryY += delta.y * 1.45f
@@ -1389,8 +1434,16 @@ private fun TouchMouseCanvas(
                     val (ax, ay) = toAbs(lastReleasePos)
                     if (directHeld) {
                         onMouseInput(0, 0, ax, ay, true, 0, 0)
-                    }
-                    if (maxPointers >= 2 && travel < tapSlopPx * 2f && elapsed < 320L) {
+                    } else if (!longPressFired && maxPointers == 1 && travel < tapSlopPx) {
+                        if (elapsed >= 480L) {
+                            onMouseInput(0, 0, ax, ay, true, VoyagerBridge.MOUSE_RIGHT, 0)
+                            onMouseInput(0, 0, ax, ay, true, 0, 0)
+                        } else {
+                            onMouseInput(0, 0, ax, ay, true, VoyagerBridge.MOUSE_LEFT, 0)
+                            onMouseInput(0, 0, ax, ay, true, 0, 0)
+                            latestDirectTapComplete()
+                        }
+                    } else if (maxPointers >= 2 && travel < tapSlopPx * 2f && elapsed < 320L) {
                         onMouseInput(0, 0, ax, ay, true, VoyagerBridge.MOUSE_RIGHT, 0)
                         onMouseInput(0, 0, ax, ay, true, 0, 0)
                     }
@@ -1401,6 +1454,7 @@ private fun TouchMouseCanvas(
                     } else if (maxPointers == 1 && travel < tapSlopPx && elapsed < 240L) {
                         onMouseInput(0, 0, 0, 0, false, VoyagerBridge.MOUSE_LEFT, 0)
                         onMouseInput(0, 0, 0, 0, false, 0, 0)
+                        latestDirectTapComplete()
                     }
                 }
             }
