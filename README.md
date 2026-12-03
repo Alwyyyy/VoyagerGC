@@ -21,11 +21,11 @@
 
 <p align="center">
   <a href="https://github.com/Alwyyyy/VoyagerGC/releases">
-    <img src="assets/download-beta.png" alt="Download Voyager GC v1.0-beta" width="340" />
+    <img src="assets/btn-download-v1-beta.png" alt="Download Voyager GC v1.0-beta" width="340" />
   </a>
   &nbsp;
   <a href="https://discord.gg/Xja55dAS5u">
-    <img src="assets/discord-join.png" alt="Join Discord Community" width="340" />
+    <img src="assets/btn-join-discord.png" alt="Join Discord Community" width="340" />
   </a>
 </p>
 
