@@ -27,7 +27,7 @@ import kotlin.math.roundToInt
 data class MoonlightSettingsState(
     // 0. Language & Theme
     val languageCode: String = "auto", // auto (system with EN fallback), en, id, ms, ja
-    val themeId: String = "blue", // blue (default), emerald, violet, cyan, crimson, amber, rose
+    val themeId: String = "voyager_blue",
 
     // 1. Basic Settings
     val resPreset: String = "720p", // auto, 360p, 720p, 1080p, 1440p, 4k, phone, custom
@@ -59,7 +59,7 @@ data class MoonlightSettingsState(
     val gyroSensitivity: Float = 1.0f,
 
     // 4. Input Settings
-    val touchscreenAsTrackpad: Boolean = true,
+    val touchscreenAsTrackpad: Boolean = false,
     val enableMouseBackForward: Boolean = true,
     val remoteDesktopMouseMode: Boolean = false,
 
@@ -81,7 +81,7 @@ data class MoonlightSettingsState(
     val codecPref: String = "auto", // auto, h264, hevc, jpeg
     val enableHdr: Boolean = false,
     val forceFullRange: Boolean = false,
-    val showPerfStats: Boolean = true,
+    val showPerfStats: Boolean = false,
     val showPostStreamLatency: Boolean = true,
 ) {
     fun strings(): VoyagerStrings = stringsFor(AppLanguage.fromCode(languageCode))
@@ -98,7 +98,7 @@ data class MoonlightSettingsState(
         touchpadAsMouse = touchpadAsMouse,
         enableMotionSensors = enableMotionSensors,
         emulateMotionWithPhoneGyro = emulateMotionWithPhoneGyro,
-        gyroSensitivity = gyroSensitivity.coerceIn(0.3f, 3.0f),
+        gyroSensitivity = gyroSensitivity.coerceIn(0.3f, 8.0f),
         enableMouseBackForward = enableMouseBackForward,
     )
 
@@ -172,15 +172,15 @@ data class MoonlightSettingsState(
             .putBoolean("ml_touchpad_mouse", touchpadAsMouse)
             .putBoolean("ml_motion_sensors", enableMotionSensors)
             .putBoolean("ml_emulate_motion", emulateMotionWithPhoneGyro)
-            .putFloat("ml_gyro_sens", gyroSensitivity.coerceIn(0.3f, 3.0f))
-            .putBoolean("ml_touch_trackpad", touchscreenAsTrackpad)
+            .putFloat("ml_gyro_sens", gyroSensitivity.coerceIn(0.3f, 8.0f))
+            .putBoolean("ml_desktop_touch_trackpad", touchscreenAsTrackpad)
             .putBoolean("ml_mouse_back_fwd", enableMouseBackForward)
             .putBoolean("ml_remote_desktop_mouse", remoteDesktopMouseMode)
             .putBoolean("ml_show_osc", showOnScreenControls)
             .putBoolean("ml_osc_haptic", onScreenHaptic)
             .putBoolean("ml_only_l3r3", onlyL3R3)
             .putBoolean("ml_show_guide", showGuideButton)
-            .putFloat("ml_cam_sens", cameraSensitivity.coerceIn(0.3f, 3.0f))
+            .putFloat("ml_cam_sens", cameraSensitivity.coerceIn(0.3f, 8.0f))
             .putBoolean("ml_auto_sprint_fwd", autoSprintForward)
             .putBoolean("ml_sprint_lock_popup", sprintLockPopup)
             .putString("ml_auto_sprint_btn", autoSprintButton)
@@ -213,7 +213,7 @@ data class MoonlightSettingsState(
                 .getOrDefault(FramePacingMode.MIN_LATENCY)
             return MoonlightSettingsState(
                 languageCode = prefs.getString("ml_lang_code", "auto") ?: "auto",
-                themeId = prefs.getString("ml_theme_id", "blue") ?: "blue",
+                themeId = prefs.getString("ml_theme_id", null)?.takeUnless { it == "blue" || it == "aurora" } ?: "voyager_blue",
                 resPreset = prefs.getString("ml_res_preset", "720p") ?: "720p",
                 customWidth = prefs.getString("ml_custom_w", "1920") ?: "1920",
                 customHeight = prefs.getString("ml_custom_h", "1080") ?: "1080",
@@ -236,15 +236,15 @@ data class MoonlightSettingsState(
                 touchpadAsMouse = prefs.getBoolean("ml_touchpad_mouse", true),
                 enableMotionSensors = prefs.getBoolean("ml_motion_sensors", false),
                 emulateMotionWithPhoneGyro = prefs.getBoolean("ml_emulate_motion", false),
-                gyroSensitivity = prefs.getFloat("ml_gyro_sens", 1.0f).coerceIn(0.3f, 3.0f),
-                touchscreenAsTrackpad = prefs.getBoolean("ml_touch_trackpad", true),
+                gyroSensitivity = prefs.getFloat("ml_gyro_sens", 1.0f).coerceIn(0.3f, 8.0f),
+                touchscreenAsTrackpad = prefs.getBoolean("ml_desktop_touch_trackpad", false),
                 enableMouseBackForward = prefs.getBoolean("ml_mouse_back_fwd", true),
                 remoteDesktopMouseMode = prefs.getBoolean("ml_remote_desktop_mouse", false),
                 showOnScreenControls = prefs.getBoolean("ml_show_osc", !hasPhysicalGamepad),
                 onScreenHaptic = prefs.getBoolean("ml_osc_haptic", true),
                 onlyL3R3 = prefs.getBoolean("ml_only_l3r3", false),
                 showGuideButton = prefs.getBoolean("ml_show_guide", false),
-                cameraSensitivity = prefs.getFloat("ml_cam_sens", 1.0f).coerceIn(0.3f, 3.0f),
+                cameraSensitivity = prefs.getFloat("ml_cam_sens", 1.0f).coerceIn(0.3f, 8.0f),
                 autoSprintForward = prefs.getBoolean("ml_auto_sprint_fwd", false),
                 sprintLockPopup = prefs.getBoolean("ml_sprint_lock_popup", false),
                 autoSprintButton = prefs.getString("ml_auto_sprint_btn", "L3") ?: "L3",
@@ -255,7 +255,7 @@ data class MoonlightSettingsState(
                 codecPref = prefs.getString("ml_codec_pref", "auto") ?: "auto",
                 enableHdr = prefs.getBoolean("ml_enable_hdr", false),
                 forceFullRange = prefs.getBoolean("ml_force_full_range", false),
-                showPerfStats = prefs.getBoolean("ml_show_perf_stats", true),
+                showPerfStats = prefs.getBoolean("ml_show_perf_stats", false),
                 showPostStreamLatency = prefs.getBoolean("ml_show_post_latency", true),
             )
         }
@@ -271,7 +271,8 @@ data class VoyagerThemeColors(
 )
 
 val VOYAGER_THEMES = listOf(
-    VoyagerThemeColors("blue", "Voyager Blue", Color(0xFF2563EB), Color(0xFF38BDF8), Color(0xFF041428)),
+    VoyagerThemeColors("voyager_blue", "Voyager Blue", Color(0xFF2857B0), Color(0xFF9AC8FF), Color(0xFF091932)),
+    VoyagerThemeColors("aurora_violet", "Aurora", Color(0xFF6545B5), Color(0xFFBEA9FF), Color(0xFF160D27)),
     VoyagerThemeColors("emerald", "Emerald", Color(0xFF0E7C5A), Color(0xFF34D399), Color(0xFF061B14)),
     VoyagerThemeColors("violet", "Cosmic Violet", Color(0xFF7C3AED), Color(0xFFA78BFA), Color(0xFF1A0A33)),
     VoyagerThemeColors("cyan", "Cyber Cyan", Color(0xFF0891B2), Color(0xFF22D3EE), Color(0xFF051C24)),
@@ -296,6 +297,8 @@ fun MoonlightSettingsSection(
     panelHz: Int,
     decoderCaps: HardwareDecoderCapabilities,
     detectedGamepadCount: Int,
+    categoryIndex: Int,
+    onCategoryChange: (Int) -> Unit,
     surface: Color,
     surfaceElevated: Color,
     border: Color,
@@ -304,33 +307,9 @@ fun MoonlightSettingsSection(
     muted: Color,
 ) {
     val s = settings.strings()
-    var selectedCategory by remember { mutableStateOf(SettingsCategory.ALL) }
+    val selectedCategory = SettingsCategory.entries[categoryIndex.coerceIn(SettingsCategory.entries.indices)]
 
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        // Header + Quick Category Filter Pills
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column {
-                Text(
-                    text = s.settingsTitle,
-                    color = Color.White,
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                )
-                Text(
-                    text = "Panel ${panelHz}Hz · ${if (decoderCaps.supportsHevc) "HEVC + H.264" else "H.264"} · ${s.autoSavedNote}",
-                    color = muted,
-                    fontSize = 12.sp,
-                )
-            }
-            TextButton(onClick = onResetDefaults) {
-                Text(s.resetDefault, color = accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-            }
-        }
-
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -354,7 +333,7 @@ fun MoonlightSettingsSection(
                         .clip(RoundedCornerShape(999.dp))
                         .background(if (active) Color(0xFFF5F6F8) else surfaceElevated)
                         .border(1.dp, if (active) Color.White else border, RoundedCornerShape(999.dp))
-                        .clickable { selectedCategory = cat }
+                        .voyagerFocus().clickable { onCategoryChange(cat.ordinal) }
                         .padding(horizontal = 14.dp),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -411,7 +390,7 @@ fun MoonlightSettingsSection(
                                 .clip(RoundedCornerShape(999.dp))
                                 .background(if (active) theme.primary.copy(alpha = 0.28f) else surfaceElevated)
                                 .border(1.5.dp, if (active) theme.accent else border, RoundedCornerShape(999.dp))
-                                .clickable { onChange(settings.copy(themeId = theme.id)) }
+                                .voyagerFocus().clickable { onChange(settings.copy(themeId = theme.id)) }
                                 .padding(horizontal = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -628,7 +607,7 @@ fun MoonlightSettingsSection(
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(if (active) playGreen.copy(alpha = 0.25f) else surfaceElevated)
                                 .border(1.dp, if (active) accent else border, RoundedCornerShape(8.dp))
-                                .clickable { onChange(settings.copy(framePacing = mode)) }
+                                .voyagerFocus().clickable { onChange(settings.copy(framePacing = mode)) }
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
                         ) {
                             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -824,7 +803,7 @@ fun MoonlightSettingsSection(
 
                 HorizontalDivider(color = border)
 
-                // Left Stick Auto-Run & PUBG Sprint Lock Pop-up (independent toggles!)
+                // Left Stick Auto-Run & Sprint Lock Pop-up (independent toggles!)
                 SettingsToggleRow(
                     title = s.autoSprintForwardTitle,
                     subtitle = s.autoSprintForwardSub,
@@ -953,6 +932,10 @@ fun MoonlightSettingsSection(
                 }
             }
         }
+
+        TextButton(onClick = onResetDefaults, modifier = Modifier.align(Alignment.End)) {
+            Text(s.resetDefault, color = accent, fontWeight = FontWeight.Bold)
+        }
     }
 }
 
@@ -999,12 +982,12 @@ private fun SensitivityControlBlock(
             onSelect = { key -> key.toFloatOrNull()?.let(onValueChange) },
         )
         Slider(
-            value = value.coerceIn(0.3f, 3.0f),
+            value = value.coerceIn(0.3f, 8.0f),
             onValueChange = { v ->
                 val snapped = (v * 20f).roundToInt() / 20f
-                onValueChange(snapped.coerceIn(0.3f, 3.0f))
+                onValueChange(snapped.coerceIn(0.3f, 8.0f))
             },
-            valueRange = 0.3f..3.0f,
+            valueRange = 0.3f..8.0f,
             colors = SliderDefaults.colors(
                 thumbColor = accent,
                 activeTrackColor = playGreen,
@@ -1054,7 +1037,7 @@ private fun SettingsToggleRow(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 48.dp)
-            .clickable { onCheckedChange(!checked) }
+            .voyagerFocus().clickable { onCheckedChange(!checked) }
             .padding(vertical = 2.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
@@ -1104,7 +1087,7 @@ private fun ChipRowSelector(
                     .clip(RoundedCornerShape(8.dp))
                     .background(if (active) playGreen.copy(alpha = 0.28f) else surfaceElevated)
                     .border(1.dp, if (active) accent else border, RoundedCornerShape(8.dp))
-                    .clickable { onSelect(key) }
+                    .voyagerFocus().clickable { onSelect(key) }
                     .padding(horizontal = 14.dp),
                 contentAlignment = Alignment.Center,
             ) {

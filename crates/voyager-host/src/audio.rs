@@ -58,6 +58,7 @@ impl AudioFramer {
     ) -> AudioFramePacket {
         self.seq = self.seq.wrapping_add(1);
         AudioFramePacket {
+            stream_id: 0,
             seq: self.seq,
             sample_rate_hz: self.cfg.sample_rate_hz,
             channels: self.cfg.channels,
@@ -84,7 +85,10 @@ pub struct WasapiLoopbackCapturer {
     channels: usize,
     bits_per_sample: u16,
     is_float: bool,
+    source_rate: u32,
+    sample_phase: u64,
     pending_pcm: Vec<i16>,
+    output_pcm: Vec<i16>,
     active: bool,
 }
 
@@ -148,9 +152,20 @@ impl WasapiLoopbackCapturer {
                 channels,
                 bits_per_sample,
                 is_float,
+                source_rate: fmt.nSamplesPerSec.max(1),
+                sample_phase: 0,
                 pending_pcm: Vec::with_capacity(4096),
+                output_pcm: Vec::with_capacity(4096),
                 active: true,
             })
+        }
+    }
+
+    pub fn output_channels(&self, requested: u8) -> u8 {
+        match (requested, self.channels) {
+            (8, 8..) => 8,
+            (6 | 8, 6..) => 6,
+            _ => 2,
         }
     }
 
@@ -221,20 +236,63 @@ impl WasapiLoopbackCapturer {
             }
         }
 
-        let needed = target_samples_per_ch * output_channels;
-        if self.pending_pcm.len() >= needed {
-            let chunk: Vec<i16> = self.pending_pcm.drain(..needed).collect();
-            // Cap buffered backlog to prevent audio latency drift.
-            if self.pending_pcm.len() > needed * 4 {
-                let drop_n = self.pending_pcm.len() - needed;
-                self.pending_pcm.drain(..drop_n);
-            }
-            framer.encode_pcm_packet(capture_time_us, &chunk)
-        } else {
-            let silence = vec![0i16; needed];
-            framer.encode_pcm_packet(capture_time_us, &silence)
+        let source_window = (u64::from(self.source_rate) * target_samples_per_ch as u64)
+            .div_ceil(u64::from(framer.cfg.sample_rate_hz)) as usize
+            + 1;
+        let available = self.pending_pcm.len() / output_channels;
+        if available > source_window * 4 {
+            self.pending_pcm
+                .drain(..(available - source_window) * output_channels);
+            self.sample_phase = 0;
         }
+        resample_pcm(
+            &mut self.pending_pcm,
+            &mut self.output_pcm,
+            &mut self.sample_phase,
+            output_channels,
+            self.source_rate,
+            framer.cfg.sample_rate_hz,
+            target_samples_per_ch,
+        );
+        framer.encode_pcm_packet(capture_time_us, &self.output_pcm)
     }
+}
+
+#[cfg(any(windows, test))]
+fn resample_pcm(
+    pending: &mut Vec<i16>,
+    output: &mut Vec<i16>,
+    phase: &mut u64,
+    channels: usize,
+    input_rate: u32,
+    output_rate: u32,
+    output_frames: usize,
+) {
+    output.clear();
+    let output_rate = u64::from(output_rate);
+    let available = pending.len() / channels;
+    for _ in 0..output_frames {
+        let frame = (*phase / output_rate) as usize;
+        let fraction = (*phase % output_rate) as i64;
+        if frame + usize::from(fraction != 0) >= available {
+            break;
+        }
+        let start = frame * channels;
+        if fraction == 0 {
+            output.extend_from_slice(&pending[start..start + channels]);
+        } else {
+            for ch in 0..channels {
+                let a = i64::from(pending[start + ch]);
+                let b = i64::from(pending[start + channels + ch]);
+                output.push((a + (b - a) * fraction / output_rate as i64) as i16);
+            }
+        }
+        *phase += u64::from(input_rate);
+    }
+    let consumed = ((*phase / output_rate) as usize).min(available);
+    pending.drain(..consumed * channels);
+    *phase -= consumed as u64 * output_rate;
+    output.resize(output_frames * channels, 0);
 }
 
 #[cfg(windows)]
@@ -254,6 +312,10 @@ pub struct WasapiLoopbackCapturer;
 
 #[cfg(not(windows))]
 impl WasapiLoopbackCapturer {
+    pub fn output_channels(&self, _requested: u8) -> u8 {
+        2
+    }
+
     pub fn start() -> Option<Self> {
         Some(Self)
     }
@@ -273,6 +335,29 @@ impl WasapiLoopbackCapturer {
 mod tests {
     use super::*;
     use voyager_protocol::audio_codec::decode_stereo_ima_adpcm;
+
+    #[test]
+    fn resamples_44100_hz_without_losing_packet_boundary_samples() {
+        let mut pending: Vec<i16> = (1..=1765).collect();
+        let mut output = Vec::new();
+        let mut phase = 0;
+        for first in [1, 883] {
+            resample_pcm(
+                &mut pending,
+                &mut output,
+                &mut phase,
+                1,
+                44_100,
+                48_000,
+                960,
+            );
+            assert_eq!(output.len(), 960);
+            assert_eq!(output[0], first);
+            assert!(output.iter().all(|&x| x > 0));
+        }
+        assert_eq!(pending, [1765]);
+        assert_eq!(phase, 0);
+    }
 
     #[test]
     fn selects_wasapi_process_loopback_for_ghost_mode_and_encodes_adpcm() {

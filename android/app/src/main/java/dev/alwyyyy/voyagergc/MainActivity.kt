@@ -16,15 +16,22 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -39,8 +46,13 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -78,6 +90,10 @@ private data class LibraryGameCard(
 )
 
 class MainActivity : ComponentActivity() {
+    private var forwardGamepad = false
+    private var moveMenuTab: ((Int) -> Boolean)? = null
+    private var menuDirection = 0
+    private var nextMenuMove = 0L
     private var gamepadHandler: GamepadHandler? = null
     private var sensorHelper: ControllerSensorHelper? = null
     private val videoDecoder = VideoSurfaceDecoder()
@@ -128,22 +144,30 @@ class MainActivity : ComponentActivity() {
         config: GamepadConfig,
         inGame: Boolean,
         activeController: android.view.InputDevice?,
+        allowDesktopPointer: Boolean = false,
     ) {
         gamepadHandler?.close()
         sensorHelper?.close()
+        forwardGamepad = inGame
         val handler = GamepadHandler(
             config = config,
-            onMouseDelta = { dx, dy, wheelY, buttonsMask ->
-                sendMouseToHost(dx, dy, 0, 0, false, buttonsMask, wheelY, 0)
-            },
+            onMouseDelta = if (inGame && allowDesktopPointer) {
+                { dx, dy, wheelY, buttonsMask ->
+                    sendMouseToHost(dx, dy, 0, 0, false, buttonsMask, wheelY, 0)
+                }
+            } else null,
             onInputChanged = { state ->
                 physicalGamepadState = state
                 sendCombinedGamepadToHost()
             },
         )
         gamepadHandler = handler
-        val sensors = ControllerSensorHelper(this, config) { yaw, pitch, seconds ->
-            handler.applyGyro(yaw, pitch, seconds)
+        val sensors = ControllerSensorHelper(
+            this,
+            config,
+            displayRotation = { window.decorView.display?.rotation ?: android.view.Surface.ROTATION_0 },
+        ) { yaw, pitch, _ ->
+            handler.applyGyro(yaw, pitch)
         }
         sensorHelper = sensors
         if (inGame && config.enableMotionSensors) {
@@ -257,9 +281,10 @@ class MainActivity : ComponentActivity() {
                 onSendMouse = { dx, dy, ax, ay, isAbs, btns, wy, wx ->
                     sendMouseToHost(dx, dy, ax, ay, isAbs, btns, wy, wx)
                 },
-                onUpdateGamepadConfig = { cfg, inGame, dev ->
-                    applyGamepadConfig(cfg, inGame, dev)
+                onUpdateGamepadConfig = { cfg, inGame, dev, allowDesktopPointer ->
+                    applyGamepadConfig(cfg, inGame, dev, allowDesktopPointer)
                 },
+                onMenuNavigation = { moveMenuTab = it },
                 onGamepadRumble = { low, high ->
                     gamepadHandler?.onGamepadRumble(this@MainActivity, low, high)
                 },
@@ -270,12 +295,50 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (gamepadHandler?.handleKeyEvent(event) == true) return true
+        if (forwardGamepad) {
+            if (gamepadHandler?.handleKeyEvent(event) == true) return true
+        } else if (event.isFromSource(android.view.InputDevice.SOURCE_GAMEPAD) ||
+            event.device?.supportsSource(android.view.InputDevice.SOURCE_GAMEPAD) == true
+        ) {
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_BUTTON_A -> return super.dispatchKeyEvent(
+                    KeyEvent(event.downTime, event.eventTime, event.action, KeyEvent.KEYCODE_DPAD_CENTER, event.repeatCount),
+                )
+                KeyEvent.KEYCODE_BUTTON_B -> {
+                    if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) onBackPressedDispatcher.onBackPressed()
+                    return true
+                }
+                KeyEvent.KEYCODE_BUTTON_L1, KeyEvent.KEYCODE_BUTTON_R1 -> {
+                    val delta = if (event.keyCode == KeyEvent.KEYCODE_BUTTON_L1) -1 else 1
+                    if (event.action == KeyEvent.ACTION_UP && moveMenuTab?.invoke(delta) == true) return true
+                }
+            }
+        }
         return super.dispatchKeyEvent(event)
     }
 
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
-        if (gamepadHandler?.handleMotionEvent(event) == true) return true
+        if (forwardGamepad) {
+            if (gamepadHandler?.handleMotionEvent(event) == true) return true
+        } else if (event.isFromSource(android.view.InputDevice.SOURCE_JOYSTICK)) {
+            val hatX = event.getAxisValue(MotionEvent.AXIS_HAT_X)
+            val hatY = event.getAxisValue(MotionEvent.AXIS_HAT_Y)
+            val x = if (hatX != 0f) hatX else event.getAxisValue(MotionEvent.AXIS_X)
+            val y = if (hatY != 0f) hatY else event.getAxisValue(MotionEvent.AXIS_Y)
+            val direction = when {
+                maxOf(kotlin.math.abs(x), kotlin.math.abs(y)) < 0.55f -> 0
+                kotlin.math.abs(x) > kotlin.math.abs(y) ->
+                    if (x > 0) KeyEvent.KEYCODE_DPAD_RIGHT else KeyEvent.KEYCODE_DPAD_LEFT
+                else -> if (y > 0) KeyEvent.KEYCODE_DPAD_DOWN else KeyEvent.KEYCODE_DPAD_UP
+            }
+            if (direction != 0 && (direction != menuDirection || event.eventTime >= nextMenuMove)) {
+                super.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, direction))
+                super.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, direction))
+                nextMenuMove = event.eventTime + if (direction == menuDirection) 135 else 290
+            }
+            menuDirection = direction
+            return true
+        }
         return super.dispatchGenericMotionEvent(event)
     }
 
@@ -311,8 +374,9 @@ private fun VoyagerCloudApp(
     audioPlayer: AudioStreamPlayer,
     onSendOverlayGamepad: (MobileGamepadState) -> Unit,
     onSendMouse: (Int, Int, Int, Int, Boolean, Int, Int, Int) -> Unit,
-    onUpdateGamepadConfig: (GamepadConfig, Boolean, android.view.InputDevice?) -> Unit,
+    onUpdateGamepadConfig: (GamepadConfig, Boolean, android.view.InputDevice?, Boolean) -> Unit,
     onGamepadRumble: (Int, Int) -> Unit,
+    onMenuNavigation: (((Int) -> Boolean)?) -> Unit,
     onHandleChanged: (Long) -> Unit,
     runOnUi: (() -> Unit) -> Unit,
 ) {
@@ -330,14 +394,36 @@ private fun VoyagerCloudApp(
         mlSettings = next
         next.save(profilePrefs)
     }
+    var layoutProfile by remember { mutableIntStateOf(profilePrefs.getInt("controller_layout_profile", 0).coerceIn(0, 2)) }
     var controllerLayout by remember {
-        mutableStateOf(ControllerLayoutState.load(profilePrefs))
+        mutableStateOf(ControllerLayoutState.load(profilePrefs, layoutProfile))
     }
     fun updateControllerLayout(next: ControllerLayoutState) {
         controllerLayout = next
-        next.save(profilePrefs)
+        next.save(profilePrefs, layoutProfile)
+    }
+    fun switchLayoutProfile() {
+        layoutProfile = (layoutProfile + 1) % 3
+        profilePrefs.edit().putInt("controller_layout_profile", layoutProfile).apply()
+        controllerLayout = ControllerLayoutState.load(profilePrefs, layoutProfile)
     }
     var editingControllerLayout by remember { mutableStateOf(false) }
+    var pauseOpen by remember { mutableStateOf(false) }
+    var settingsCategory by remember { mutableIntStateOf(0) }
+    DisposableEffect(Unit) {
+        onMenuNavigation { delta ->
+            if (view != ConsoleView.MAIN || editingControllerLayout) false
+            else {
+                if (activeTab == MainTab.SETTINGS && (delta > 0 && settingsCategory < 6 || delta < 0 && settingsCategory > 0)) {
+                    settingsCategory += delta
+                } else {
+                    activeTab = MainTab.entries[(activeTab.ordinal + delta).mod(MainTab.entries.size)]
+                }
+                true
+            }
+        }
+        onDispose { onMenuNavigation(null) }
+    }
     var detectedGamepads by remember { mutableStateOf<List<android.view.InputDevice>>(emptyList()) }
     val effectiveFpsCap = mlSettings.resolveEffectiveFps(panelHzInt)
 
@@ -368,17 +454,20 @@ private fun VoyagerCloudApp(
         audioPlayer.setSystemEqualizerEnabled(ctx, mlSettings.enableSystemEqualizer)
     }
 
-    LaunchedEffect(mlSettings.toGamepadConfig(), view, detectedGamepads) {
+    var activeGame by remember { mutableStateOf<LibraryGameCard?>(null) }
+    val allowDesktopPointer = view == ConsoleView.IN_GAME && activeGame == null
+    val gamepadConfig = mlSettings.toGamepadConfig()
+    LaunchedEffect(gamepadConfig, view, detectedGamepads, pauseOpen, editingControllerLayout, allowDesktopPointer) {
         onUpdateGamepadConfig(
-            mlSettings.toGamepadConfig(),
-            view == ConsoleView.IN_GAME,
+            gamepadConfig,
+            view == ConsoleView.IN_GAME && !pauseOpen && !editingControllerLayout,
             detectedGamepads.firstOrNull(),
+            allowDesktopPointer,
         )
     }
 
     val localArt = remember { mutableStateMapOf<String, android.graphics.Bitmap>() }
     val recentIds = remember { mutableStateListOf<String>() }
-    var activeGame by remember { mutableStateOf<LibraryGameCard?>(null) }
     var searchQuery by remember { mutableStateOf("") }
     var sourceFilter by remember { mutableStateOf("All") }
     var libraryTab by remember { mutableStateOf("my") }
@@ -389,7 +478,7 @@ private fun VoyagerCloudApp(
     var showPairDialog by remember { mutableStateOf(false) }
     var showProfileDialog by remember { mutableStateOf(false) }
     var profileName by remember { mutableStateOf(profilePrefs.getString("profile_name", "") ?: "") }
-    var profileColorHex by remember { mutableStateOf(profilePrefs.getString("profile_color", "#2563EB") ?: "#2563EB") }
+    var profileColorHex by remember { mutableStateOf(profilePrefs.getString("profile_color", null) ?: DEFAULT_AVATAR_COLOR) }
     var profileAvatarBitmap by remember {
         mutableStateOf(
             runCatching {
@@ -453,10 +542,11 @@ private fun VoyagerCloudApp(
     var liveFrameLossPct by remember { mutableDoubleStateOf(0.0) }
     var liveFecRecPerSec by remember { mutableDoubleStateOf(0.0) }
     var liveAcceptedFps by remember { mutableDoubleStateOf(0.0) }
+    var liveRenderedFps by remember { mutableDoubleStateOf(0.0) }
     var liveDecodeMs by remember { mutableDoubleStateOf(0.0) }
     var liveQueuedFrames by remember { mutableIntStateOf(0) }
     var liveDroppedFrames by remember { mutableLongStateOf(0L) }
-    var statsPopupExpanded by remember { mutableStateOf(mlSettings.showPerfStats) }
+    var showInGameStats by remember { mutableStateOf(false) }
     var postStreamReport by remember { mutableStateOf<PostStreamLatencyReport?>(null) }
     var sessionStartedMs by remember { mutableLongStateOf(0L) }
     var sessionRttSum by remember { mutableDoubleStateOf(0.0) }
@@ -466,37 +556,44 @@ private fun VoyagerCloudApp(
     var sessionSamples by remember { mutableIntStateOf(0) }
     var splashStatus by remember { mutableStateOf("Starting game on PC...") }
 
-    LaunchedEffect(view, mlSettings.showPerfStats) {
-        if (view == ConsoleView.IN_GAME) {
-            statsPopupExpanded = mlSettings.showPerfStats
-        }
-    }
-
     LaunchedEffect(view) {
         if (view == ConsoleView.IN_GAME) {
+            var previousFrames = videoDecoder.snapshotStats().renderedFrames
+            var previousTime = System.nanoTime()
             while (true) {
+                kotlinx.coroutines.delay(500)
                 val snap = videoDecoder.snapshotStats()
+                val now = System.nanoTime()
+                liveRenderedFps = (snap.renderedFrames - previousFrames).coerceAtLeast(0L) *
+                    1_000_000_000.0 / (now - previousTime).coerceAtLeast(1L)
+                previousFrames = snap.renderedFrames
+                previousTime = now
                 liveDecodeMs = snap.decodeMs
                 liveQueuedFrames = snap.queuedFrames
                 liveDroppedFrames = snap.droppedFrames
-                kotlinx.coroutines.delay(500)
             }
         }
     }
 
     val games = remember { mutableStateListOf<LibraryGameCard>() }
 
-    // Voyager Dark Charcoal + Dynamic Theme Color (default Voyager Blue)
     val activeTheme = resolveVoyagerTheme(mlSettings.themeId)
-    val bg = Color(0xFF151619)
-    val sidebarBg = Color(0xFF1B1C20)
-    val surface = Color(0xFF23252B)
-    val surfaceElevated = Color(0xFF2C2F37)
-    val border = Color(0xFF30343E)
+    val bg = Color(0xFF080E1A)
+    val sidebarBg = lerp(Color(0xFF0E1623), activeTheme.primary, 0.07f)
+    val surface = lerp(Color(0xFF121C2B), activeTheme.primary, 0.08f)
+    val surfaceElevated = lerp(Color(0xFF1C293B), activeTheme.primary, 0.12f)
+    val border = lerp(Color(0xFF26364B), activeTheme.accent, 0.11f)
     val playGreen = activeTheme.primary
     val accent = activeTheme.accent
     val accentInk = activeTheme.onAccent
-    val muted = Color(0xFFA3A8B5)
+    val muted = Color(0xFF9FAFC6)
+    var dashboardVisible by remember { mutableStateOf(false) }
+    val dashboardReveal by animateFloatAsState(
+        targetValue = if (dashboardVisible) 1f else 0f,
+        animationSpec = tween(260, easing = FastOutSlowInEasing),
+        label = "dashboardReveal",
+    )
+    LaunchedEffect(Unit) { dashboardVisible = true }
 
     LaunchedEffect(view, editingControllerLayout) {
         onRequestLandscape(view == ConsoleView.IN_GAME || view == ConsoleView.SPLASH_LOADING || editingControllerLayout)
@@ -517,6 +614,7 @@ private fun VoyagerCloudApp(
         val codecId = mlSettings.resolveCodecId(decoderCaps.supportsHevc, streamH)
         val manualBitrateKbps = mlSettings.resolveManualBitrateKbps()
         sessionStartedMs = System.currentTimeMillis()
+        liveRenderedFps = 0.0
         sessionRttSum = 0.0
         sessionJitterSum = 0.0
         sessionLossSum = 0.0
@@ -529,7 +627,8 @@ private fun VoyagerCloudApp(
             0 -> "JPEG"
             else -> "H.264"
         }
-        statsPopupExpanded = mlSettings.showPerfStats
+        showInGameStats = mlSettings.showPerfStats
+        pauseOpen = false
         videoDecoder.setTargetFrameRate(streamFps, displayRefreshHz)
         videoDecoder.setFramePacingMode(mlSettings.framePacing)
         videoDecoder.setDisplayOptions(
@@ -547,6 +646,7 @@ private fun VoyagerCloudApp(
             manualBitrateKbps,
             mlSettings.forceFullRange,
             mlSettings.enableHdr,
+            mlSettings.surroundChannels,
         )
     }
 
@@ -555,22 +655,20 @@ private fun VoyagerCloudApp(
         val wasInGame = view == ConsoleView.IN_GAME
         val snapBeforeStop = videoDecoder.snapshotStats()
         launchId = null
+        pauseOpen = false
+        showInGameStats = false
         if (nativeLoaded && sessionHandle != 0L) VoyagerBridge.nativeStopStream(sessionHandle)
-        videoDecoder.stopCodec()
         view = ConsoleView.MAIN
+        audioPlayer.release()
         if (wasInGame && mlSettings.showPostStreamLatency && sessionStartedMs > 0L) {
-            val summary = videoDecoder.consumeSessionSummary()
-            val durationMs = summary?.durationMs ?: (System.currentTimeMillis() - sessionStartedMs).coerceAtLeast(1000L)
+            val durationMs = (System.currentTimeMillis() - sessionStartedMs).coerceAtLeast(1000L)
             val samples = sessionSamples.coerceAtLeast(1)
             val avgRtt = if (sessionSamples > 0) sessionRttSum / samples else liveRttExactMs
             val avgJitter = if (sessionSamples > 0) sessionJitterSum / samples else liveJitterMs
             val avgLoss = if (sessionSamples > 0) sessionLossSum / samples else maxOf(livePacketLossPct, liveFrameLossPct)
-            val avgFps = summary?.avgFps?.takeIf { it > 0.1 }
-                ?: if (sessionSamples > 0) sessionFpsSum / samples else liveAcceptedFps
-            val avgDecode = summary?.avgDecodeMs?.takeIf { it > 0.0 } ?: snapBeforeStop.decodeMs
-            val drops = summary?.droppedFrames ?: snapBeforeStop.droppedFrames
+            val avgFps = if (sessionSamples > 0) sessionFpsSum / samples else liveAcceptedFps
             val resLabel = if (liveStreamW > 0 && liveStreamH > 0) "${liveStreamW}x${liveStreamH}" else "${negotiatedW}x${negotiatedH}"
-            postStreamReport = PostStreamLatencyReport(
+            val report = PostStreamLatencyReport(
                 title = activeGame?.title ?: "Windows Desktop",
                 resolution = resLabel,
                 codecLabel = liveCodecLabel,
@@ -579,15 +677,40 @@ private fun VoyagerCloudApp(
                 avgFps = avgFps,
                 avgRttMs = avgRtt,
                 avgJitterMs = avgJitter,
-                avgDecodeMs = avgDecode,
+                avgDecodeMs = snapBeforeStop.decodeMs,
                 avgPacketLossPct = avgLoss,
-                droppedFrames = drops,
+                droppedFrames = snapBeforeStop.droppedFrames,
             )
-            sessionStartedMs = 0L
+            videoDecoder.stopCodec { summary ->
+                runOnUi {
+                    if (view == ConsoleView.MAIN && sessionStartedMs == 0L) {
+                        postStreamReport = if (summary == null) report else report.copy(
+                            durationMs = summary.durationMs,
+                            avgFps = summary.avgFps,
+                            avgDecodeMs = summary.avgDecodeMs,
+                            droppedFrames = summary.droppedFrames,
+                        )
+                    }
+                }
+            }
+        } else {
+            videoDecoder.stopCodec()
         }
+        sessionStartedMs = 0L
     }
     androidx.activity.compose.BackHandler(enabled = editingControllerLayout) { editingControllerLayout = false }
-    androidx.activity.compose.BackHandler(enabled = !editingControllerLayout && (view == ConsoleView.IN_GAME || view == ConsoleView.SPLASH_LOADING)) { closeGame() }
+    androidx.activity.compose.BackHandler(enabled = !editingControllerLayout && view == ConsoleView.SPLASH_LOADING) { closeGame() }
+    androidx.activity.compose.BackHandler(enabled = !editingControllerLayout && view == ConsoleView.IN_GAME) {
+        if (pauseOpen) closeGame() else {
+            onSendOverlayGamepad(MobileGamepadState())
+            pauseOpen = true
+        }
+    }
+    androidx.activity.compose.BackHandler(enabled = !editingControllerLayout &&
+        (view == ConsoleView.GAME_DETAIL || view == ConsoleView.QR_SCANNER || (view == ConsoleView.MAIN && activeTab != MainTab.HOME))
+    ) {
+        if (view == ConsoleView.MAIN) activeTab = MainTab.HOME else view = ConsoleView.MAIN
+    }
 
     fun launchSelectedGame(game: LibraryGameCard) {
         recentIds.remove(game.id)
@@ -603,6 +726,8 @@ private fun VoyagerCloudApp(
         }
     }
 
+    var pairingGeneration by remember { mutableIntStateOf(0) }
+
     fun connectWithTicket(uri: String) {
         val cleanUri = uri.trim()
         if (cleanUri.isEmpty()) return
@@ -610,13 +735,20 @@ private fun VoyagerCloudApp(
             hostStatus = "Native Rust engine missing"
             return
         }
+        val generation = ++pairingGeneration
         if (sessionHandle != 0L) {
             VoyagerBridge.nativeStopSession(sessionHandle)
             sessionHandle = 0L
             onHandleChanged(0L)
         }
         hostStatus = "Auto-connecting (LAN + WAN)..."
+        connectionPath = "Offline"
+        val postToUi = runOnUi
+        fun runOnUi(block: () -> Unit) = postToUi {
+            if (pairingGeneration == generation) block()
+        }
         statusBannerNote = ""
+        val deliverRumble = onGamepadRumble
         val cb = object : VoyagerSessionCallback {
             override fun onConnected(
                 host: String,
@@ -634,8 +766,14 @@ private fun VoyagerCloudApp(
                     negotiatedH = height
                     negotiatedFps = fps
                     statusBannerNote = ""
-                    onSaveTicket(cleanUri)
                     videoDecoder.setTargetFrameRate(fps, displayRefreshHz)
+                }
+            }
+
+            override fun onPairingTicketRefreshed(uri: String) {
+                runOnUi {
+                    onSaveTicket(uri)
+                    ticketInput = uri
                 }
             }
 
@@ -649,6 +787,7 @@ private fun VoyagerCloudApp(
             override fun onStatusNote(message: String) {
                 runOnUi {
                     statusBannerNote = if (message == "Reconnected") "" else message
+                    if (message.startsWith("Reconnecting")) connectionPath = "Offline"
                     if (connectionPath == "Offline" && message.isNotBlank()) {
                         hostStatus = message
                     }
@@ -690,6 +829,11 @@ private fun VoyagerCloudApp(
                     try {
                         if (json == "\"Stopped\"") {
                             launchId = null
+                            pauseOpen = false
+                            showInGameStats = false
+                            sessionStartedMs = 0L
+                            videoDecoder.stopCodec()
+                            audioPlayer.release()
                             view = ConsoleView.MAIN
                             return@runOnUi
                         }
@@ -701,11 +845,11 @@ private fun VoyagerCloudApp(
                                 splashStatus = obj.getJSONObject("LaunchingSplash").optString("status_text", "Launching...")
                                 view = ConsoleView.SPLASH_LOADING
                             }
-                            obj.has("WaitingForWindow") -> {
+                            obj.has("WaitingForWindow") && view != ConsoleView.IN_GAME -> {
                                 splashStatus = "Waiting for game window..."
                                 view = ConsoleView.SPLASH_LOADING
                             }
-                            obj.has("InGame") -> {
+                            obj.has("InGame") && view != ConsoleView.IN_GAME -> {
                                 view = ConsoleView.IN_GAME
                                 if (sessionHandle != 0L) {
                                     startStreamNow(sessionHandle)
@@ -739,6 +883,10 @@ private fun VoyagerCloudApp(
                 audioPlayer.submitPcm(samples, sampleRate)
             }
 
+            override fun onAudioPcmChannels(samples: ShortArray, sampleRate: Int, channels: Int) {
+                audioPlayer.submitPcm(samples, sampleRate, channels)
+            }
+
             override fun onAbrUpdate(bitrateKbps: Int, fecPercentage: Int) {
                 runOnUi {
                     liveBitrateKbps = bitrateKbps
@@ -752,6 +900,18 @@ private fun VoyagerCloudApp(
 
             override fun onRttMs(rttMs: Int) {
                 runOnUi { liveRttMs = rttMs }
+            }
+
+            override fun onVideoStreamReset() {
+                videoDecoder.resetStream()
+            }
+
+            override fun decoderRenderedFrames(): Long = videoDecoder.snapshotStats().renderedFrames
+
+            override fun decoderTelemetry(): Long {
+                val stats = videoDecoder.snapshotStats()
+                val decodeUs = (stats.decodeMs.coerceIn(0.0, 1000.0) * 1000.0).toLong()
+                return (decodeUs shl 32) or stats.queuedInputFrames.toLong()
             }
 
             override fun onStreamStatsJson(json: String) {
@@ -782,7 +942,7 @@ private fun VoyagerCloudApp(
             }
 
             override fun onGamepadRumble(lowFreq: Int, highFreq: Int) {
-                onGamepadRumble(lowFreq, highFreq)
+                runOnUi { deliverRumble(lowFreq, highFreq) }
             }
         }
 
@@ -841,10 +1001,12 @@ private fun VoyagerCloudApp(
         MobileLaunchMode.DESKTOP -> s.modeDesktop
     }
 
+    CompositionLocalProvider(LocalVoyagerFocusColor provides accent) {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(bg),
+            .background(bg)
+            .then(if (view == ConsoleView.IN_GAME) Modifier else Modifier.windowInsetsPadding(WindowInsets.displayCutout)),
     ) {
         when (view) {
             ConsoleView.QR_SCANNER -> {
@@ -877,7 +1039,7 @@ private fun VoyagerCloudApp(
 
                     val mainContent: @Composable (Modifier) -> Unit = { contentMod ->
                         Box(modifier = contentMod.background(bg)) {
-                            // Dynamic full-bleed atmospheric game hero banner with smooth Crossfade
+                            SeasonalBackdrop(bg, Modifier.matchParentSize())
                             if (heroGame != null && (activeTab == MainTab.HOME || activeTab == MainTab.LIBRARY)) {
                                 Crossfade(
                                     targetState = heroGame,
@@ -895,7 +1057,7 @@ private fun VoyagerCloudApp(
                                             local = localArt[currentHero.id],
                                             isHero = true,
                                             fallbackUrl = currentHero.fallbackImageUrl,
-                                            modifier = Modifier.fillMaxSize(),
+                                            modifier = Modifier.fillMaxSize().graphicsLayer { alpha = 0.56f },
                                         )
                                         Box(
                                             modifier = Modifier
@@ -903,9 +1065,9 @@ private fun VoyagerCloudApp(
                                                 .background(
                                                     Brush.verticalGradient(
                                                         listOf(
-                                                            Color(0x55151619),
-                                                            Color(0xBB151619),
-                                                            bg,
+                                                            Color.Transparent,
+                                                            bg.copy(alpha = 0.24f),
+                                                            bg.copy(alpha = 0.48f),
                                                         ),
                                                     ),
                                                 ),
@@ -914,7 +1076,12 @@ private fun VoyagerCloudApp(
                                 }
                             }
 
-                            Column(modifier = Modifier.fillMaxSize()) {
+                            Column(
+                                modifier = Modifier.fillMaxSize().graphicsLayer {
+                                    alpha = dashboardReveal
+                                    translationY = (1f - dashboardReveal) * 8.dp.toPx()
+                                },
+                            ) {
                                 // Edge-to-edge hero behind, foreground search & avatars safely below camera cutout
                                 Row(
                                     modifier = Modifier
@@ -950,23 +1117,14 @@ private fun VoyagerCloudApp(
                                             modifier = Modifier
                                                 .size(42.dp)
                                                 .clip(CircleShape)
-                                                .background(badgeColor)
                                                 .border(1.5.dp, Color.White.copy(alpha = 0.45f), CircleShape)
-                                                .clickable {
+                                                .voyagerFocus().clickable {
                                                     draftProfileName = profileName
                                                     showProfileDialog = true
                                                 },
                                             contentAlignment = Alignment.Center,
                                         ) {
-                                            val bmp = profileAvatarBitmap
-                                            if (bmp != null) {
-                                                androidx.compose.foundation.Image(
-                                                    bitmap = bmp.asImageBitmap(),
-                                                    contentDescription = "Profile",
-                                                    modifier = Modifier.fillMaxSize(),
-                                                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                                                )
-                                            }
+                                            ProfileAvatar(profileAvatarBitmap, badgeColor)
                                         }
                                     }
                                     OutlinedTextField(
@@ -994,12 +1152,13 @@ private fun VoyagerCloudApp(
                                     )
                                 }
 
-                                // Tab body with smooth Xbox-style fade + slide transition
                                 AnimatedContent(
                                     targetState = activeTab,
                                     modifier = Modifier.weight(1f).fillMaxWidth(),
                                     transitionSpec = {
-                                        (fadeIn(tween(200)) + slideInVertically(tween(220)) { it / 18 }) togetherWith fadeOut(tween(140))
+                                        val direction = if (targetState.ordinal >= initialState.ordinal) 1 else -1
+                                        (fadeIn(tween(190)) + slideInHorizontally(tween(220, easing = FastOutSlowInEasing)) { direction * it / 24 }) togetherWith
+                                            (fadeOut(tween(125)) + slideOutHorizontally(tween(160)) { -direction * it / 32 })
                                     },
                                     label = "tabTransition",
                                 ) { currentTab ->
@@ -1074,7 +1233,7 @@ private fun VoyagerCloudApp(
                                                                 fontSize = 12.sp,
                                                                 fontWeight = FontWeight.SemiBold,
                                                                 modifier = Modifier
-                                                                    .clickable { activeTab = MainTab.LIBRARY }
+                                                                    .voyagerFocus().clickable { activeTab = MainTab.LIBRARY }
                                                                     .padding(horizontal = 6.dp, vertical = 8.dp),
                                                             )
                                                         }
@@ -1137,7 +1296,7 @@ private fun VoyagerCloudApp(
                                                                 .clip(RoundedCornerShape(10.dp))
                                                                 .background(surface)
                                                                 .border(1.dp, border, RoundedCornerShape(10.dp))
-                                                                .clickable { activeTab = MainTab.DESKTOP }
+                                                                .voyagerFocus().clickable { activeTab = MainTab.DESKTOP }
                                                                 .padding(14.dp),
                                                             horizontalArrangement = Arrangement.SpaceBetween,
                                                             verticalAlignment = Alignment.CenterVertically,
@@ -1160,7 +1319,7 @@ private fun VoyagerCloudApp(
                                                                 .clip(RoundedCornerShape(10.dp))
                                                                 .background(surface)
                                                                 .border(1.dp, border, RoundedCornerShape(10.dp))
-                                                                .clickable { activeTab = MainTab.SETTINGS }
+                                                                .voyagerFocus().clickable { activeTab = MainTab.SETTINGS }
                                                                 .padding(14.dp),
                                                             horizontalArrangement = Arrangement.SpaceBetween,
                                                             verticalAlignment = Alignment.CenterVertically,
@@ -1198,7 +1357,7 @@ private fun VoyagerCloudApp(
                                                             val sel = libraryTab == key
                                                             Column(
                                                                 modifier = Modifier
-                                                                    .clickable { libraryTab = key }
+                                                                    .voyagerFocus().clickable { libraryTab = key }
                                                                     .padding(vertical = 6.dp),
                                                             ) {
                                                                 Text(
@@ -1271,7 +1430,7 @@ private fun VoyagerCloudApp(
                                                                         .clip(RoundedCornerShape(999.dp))
                                                                         .background(if (active) Color(0xFFF5F6F8) else surface)
                                                                         .border(1.dp, if (active) Color.White else border, RoundedCornerShape(999.dp))
-                                                                        .clickable { sourceFilter = src }
+                                                                        .voyagerFocus().clickable { sourceFilter = src }
                                                                         .padding(horizontal = 15.dp),
                                                                     contentAlignment = Alignment.Center,
                                                                 ) {
@@ -1292,7 +1451,7 @@ private fun VoyagerCloudApp(
 
                                                     item(span = { GridItemSpan(gridColumns) }) {
                                                         Text(
-                                                            text = "Showing ${filteredGames.size} games",
+                                                            text = "${s.myGames} · ${filteredGames.size}",
                                                             color = Color(0xFFC7CBD6),
                                                             fontSize = 12.sp,
                                                         )
@@ -1411,6 +1570,8 @@ private fun VoyagerCloudApp(
                                             ) {
                                                 MoonlightSettingsSection(
                                                     settings = mlSettings,
+                                                    categoryIndex = settingsCategory,
+                                                    onCategoryChange = { settingsCategory = it },
                                                     onChange = { updateSettings(it) },
                                                     onResetDefaults = {
                                                         updateSettings(
@@ -1446,7 +1607,7 @@ private fun VoyagerCloudApp(
                                                         .padding(16.dp),
                                                     verticalArrangement = Arrangement.spacedBy(10.dp),
                                                 ) {
-                                                    Text("Default Launch Mode", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                                                    Text(s.defaultLaunchMode, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                                                     MobileLaunchMode.entries.forEach { mode ->
                                                         val active = selectedMode == mode
                                                         Box(
@@ -1456,7 +1617,7 @@ private fun VoyagerCloudApp(
                                                                 .clip(RoundedCornerShape(8.dp))
                                                                 .background(if (active) playGreen.copy(alpha = 0.25f) else surfaceElevated)
                                                                 .border(1.dp, if (active) accent else border, RoundedCornerShape(8.dp))
-                                                                .clickable { selectedMode = mode }
+                                                                .voyagerFocus().clickable { selectedMode = mode }
                                                                 .padding(horizontal = 14.dp, vertical = 11.dp),
                                                         ) {
                                                             Text(mode.label, color = if (active) accent else Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
@@ -1473,9 +1634,9 @@ private fun VoyagerCloudApp(
                                                         .padding(16.dp),
                                                     verticalArrangement = Arrangement.spacedBy(10.dp),
                                                 ) {
-                                                    Text("Paired PC Host", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                                                    Text(s.pairedPcTitle, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                                                     Text(
-                                                        text = if (ticketInput.isNotBlank()) hostStatus else "No PC paired yet.",
+                                                        text = if (ticketInput.isNotBlank()) hostStatus else s.notPaired,
                                                         color = muted,
                                                         fontSize = 12.sp,
                                                     )
@@ -1485,14 +1646,14 @@ private fun VoyagerCloudApp(
                                                         colors = ButtonDefaults.buttonColors(containerColor = playGreen, contentColor = Color.White),
                                                         shape = RoundedCornerShape(8.dp),
                                                     ) {
-                                                        Text("Scan PC QR Code", fontWeight = FontWeight.Bold)
+                                                        Text(s.scanQrCode, fontWeight = FontWeight.Bold)
                                                     }
                                                     OutlinedButton(
                                                         onClick = { showPairDialog = true },
                                                         modifier = Modifier.fillMaxWidth().height(46.dp),
                                                         shape = RoundedCornerShape(8.dp),
                                                     ) {
-                                                        Text("Paste Ticket URI / Forget PC", color = Color.White)
+                                                        Text(s.pcConnectionOptions, color = Color.White)
                                                     }
                                                 }
                                             }
@@ -1542,28 +1703,19 @@ private fun VoyagerCloudApp(
                                         modifier = Modifier
                                             .size(36.dp)
                                             .clip(CircleShape)
-                                            .background(badgeColor)
                                             .border(1.5.dp, Color.White.copy(alpha = 0.45f), CircleShape)
-                                            .clickable {
+                                            .voyagerFocus().clickable {
                                                 draftProfileName = profileName
                                                 showProfileDialog = true
                                             },
                                         contentAlignment = Alignment.Center,
                                     ) {
-                                        val bmp = profileAvatarBitmap
-                                        if (bmp != null) {
-                                            androidx.compose.foundation.Image(
-                                                bitmap = bmp.asImageBitmap(),
-                                                contentDescription = "Profile",
-                                                modifier = Modifier.fillMaxSize(),
-                                                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                                            )
-                                        }
+                                        ProfileAvatar(profileAvatarBitmap, badgeColor)
                                     }
                                     Column(
                                         modifier = Modifier
                                             .weight(1f)
-                                            .clickable { showPairDialog = true },
+                                            .voyagerFocus().clickable { showPairDialog = true },
                                     ) {
                                         if (profileName.isNotBlank()) {
                                             Text(
@@ -1595,7 +1747,7 @@ private fun VoyagerCloudApp(
                                             .height(44.dp)
                                             .clip(RoundedCornerShape(8.dp))
                                             .background(if (active) surfaceElevated else Color.Transparent)
-                                            .clickable { activeTab = tab }
+                                            .voyagerFocus().clickable { activeTab = tab }
                                             .padding(horizontal = 12.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
@@ -1619,7 +1771,7 @@ private fun VoyagerCloudApp(
                                                 .height(48.dp)
                                                 .clip(RoundedCornerShape(8.dp))
                                                 .background(surface)
-                                                .clickable {
+                                                .voyagerFocus().clickable {
                                                     activeGame = rg
                                                     view = ConsoleView.GAME_DETAIL
                                                 }
@@ -1715,7 +1867,7 @@ private fun VoyagerCloudApp(
                                         .height(44.dp)
                                         .clip(RoundedCornerShape(999.dp))
                                         .background(Color(0x88151619))
-                                        .clickable { view = ConsoleView.MAIN }
+                                        .voyagerFocus().clickable { view = ConsoleView.MAIN }
                                         .padding(horizontal = 14.dp),
                                     contentAlignment = Alignment.Center,
                                 ) {
@@ -1760,7 +1912,7 @@ private fun VoyagerCloudApp(
                                         .clip(RoundedCornerShape(8.dp))
                                         .background(surfaceElevated)
                                         .border(1.dp, border, RoundedCornerShape(8.dp))
-                                        .clickable {
+                                        .voyagerFocus().clickable {
                                             activeTab = MainTab.SETTINGS
                                             view = ConsoleView.MAIN
                                         }
@@ -1791,7 +1943,7 @@ private fun VoyagerCloudApp(
                                             .clip(RoundedCornerShape(8.dp))
                                             .background(if (active) playGreen.copy(alpha = 0.25f) else Color(0xFF181A1F))
                                             .border(1.dp, if (active) accent else border, RoundedCornerShape(8.dp))
-                                            .clickable { selectedMode = mode }
+                                            .voyagerFocus().clickable { selectedMode = mode }
                                             .padding(horizontal = 14.dp, vertical = 12.dp),
                                     ) {
                                         Text(launchModeLabel(mode), color = if (active) accent else Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
@@ -1821,43 +1973,25 @@ private fun VoyagerCloudApp(
             }
 
             ConsoleView.SPLASH_LOADING -> {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(24.dp),
-                    verticalArrangement = Arrangement.Center,
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Text(
-                        text = activeGame?.title ?: "Voyager GC",
-                        color = Color.White,
-                        fontSize = 30.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Text(
-                        text = splashStatus,
-                        color = muted,
-                        fontSize = 14.sp,
-                    )
-                    Spacer(modifier = Modifier.height(20.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Button(
-                            onClick = {
-                                view = ConsoleView.IN_GAME
-                                if (nativeLoaded && sessionHandle != 0L) {
-                                    startStreamNow(sessionHandle)
-                                }
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = accentInk),
-                        ) {
-                            Text(s.openStreamNow, fontWeight = FontWeight.Bold)
+                val game = activeGame
+                GameLaunchScreen(
+                    title = game?.title ?: "Voyager GC",
+                    status = splashStatus,
+                    game = game,
+                    art = game?.let { localArt[it.id] },
+                    bg = bg,
+                    accent = accent,
+                    accentInk = accentInk,
+                    muted = muted,
+                    strings = s,
+                    onContinue = {
+                        view = ConsoleView.IN_GAME
+                        if (nativeLoaded && sessionHandle != 0L) {
+                            startStreamNow(sessionHandle)
                         }
-                        OutlinedButton(onClick = { closeGame() }) {
-                            Text(s.cancel)
-                        }
-                    }
-                }
+                    },
+                    onCancel = { closeGame() },
+                )
             }
 
             ConsoleView.IN_GAME -> {
@@ -1887,9 +2021,11 @@ private fun VoyagerCloudApp(
                         },
                     )
 
-                    VirtualGamepadOverlay(
+                    if (!pauseOpen) VirtualGamepadOverlay(
                         modifier = Modifier.fillMaxSize(),
                         layout = controllerLayout,
+                        layoutProfile = layoutProfile,
+                        onNextProfile = { switchLayoutProfile() },
                         onLayoutChanged = { updateControllerLayout(it) },
                         editMode = editingControllerLayout,
                         onExitEditMode = { editingControllerLayout = false },
@@ -1907,11 +2043,11 @@ private fun VoyagerCloudApp(
                         strings = s,
                         themePrimary = playGreen,
                         themeAccent = accent,
-                        touchscreenAsTrackpad = mlSettings.touchscreenAsTrackpad,
-                        remoteDesktopMouseMode = mlSettings.remoteDesktopMouseMode,
+                        touchscreenAsTrackpad = allowDesktopPointer && mlSettings.touchscreenAsTrackpad,
+                        remoteDesktopMouseMode = allowDesktopPointer && mlSettings.remoteDesktopMouseMode,
                         onGamepadState = onSendOverlayGamepad,
                         onMouseInput = { dx, dy, ax, ay, isAbs, btns, wy ->
-                            onSendMouse(dx, dy, ax, ay, isAbs, btns, wy, 0)
+                            if (allowDesktopPointer) onSendMouse(dx, dy, ax, ay, isAbs, btns, wy, 0)
                         },
                     )
 
@@ -1921,15 +2057,14 @@ private fun VoyagerCloudApp(
                         FramePacingMode.PREFER_SMOOTHNESS_VSYNC -> "VSync"
                         FramePacingMode.CAP_TO_FPS -> "CapFPS"
                     }
-                    if (!editingControllerLayout) {
-                        TopRightStatsPopup(
-                            statsEnabled = mlSettings.showPerfStats,
-                            expanded = statsPopupExpanded,
+                    if (showInGameStats && !editingControllerLayout && !pauseOpen) {
+                        StreamStatsHud(
                             telemetry = LiveStreamTelemetry(
                                 width = if (liveStreamW > 0) liveStreamW else negotiatedW,
                                 height = if (liveStreamH > 0) liveStreamH else negotiatedH,
                                 codecLabel = liveCodecLabel,
                                 acceptedFps = if (liveAcceptedFps > 0.0) liveAcceptedFps else liveFps.toDouble(),
+                                renderedFps = liveRenderedFps,
                                 targetFps = effectiveFpsCap,
                                 rttMs = if (liveRttExactMs > 0.0) liveRttExactMs else liveRttMs.toDouble(),
                                 jitterMs = liveJitterMs,
@@ -1947,33 +2082,27 @@ private fun VoyagerCloudApp(
                                 hdr = mlSettings.enableHdr,
                             ),
                             warningNote = if (!mlSettings.disableWarnings) statusBannerNote else "",
-                            touchControlsOn = mlSettings.showOnScreenControls,
                             strings = s,
                             accent = accent,
-                            border = border,
-                            onSetStatsEnabled = { enabled ->
-                                updateSettings(mlSettings.copy(showPerfStats = enabled))
-                                if (!enabled) statsPopupExpanded = false
-                            },
-                            onToggleExpanded = { statsPopupExpanded = !statsPopupExpanded },
-                            onCyclePacer = {
-                                val nextMode = when (mlSettings.framePacing) {
-                                    FramePacingMode.MIN_LATENCY -> FramePacingMode.BALANCED
-                                    FramePacingMode.BALANCED -> FramePacingMode.PREFER_SMOOTHNESS_VSYNC
-                                    FramePacingMode.PREFER_SMOOTHNESS_VSYNC -> FramePacingMode.CAP_TO_FPS
-                                    FramePacingMode.CAP_TO_FPS -> FramePacingMode.MIN_LATENCY
-                                }
-                                updateSettings(mlSettings.copy(framePacing = nextMode))
-                            },
-                            onToggleTouch = {
-                                updateSettings(mlSettings.copy(showOnScreenControls = !mlSettings.showOnScreenControls))
-                            },
-                            onEditLayout = {
-                                statsPopupExpanded = false
+                            modifier = Modifier.align(Alignment.TopStart).windowInsetsPadding(WindowInsets.displayCutout).padding(12.dp),
+                        )
+                    }
+                    if (pauseOpen) {
+                        InGameSettingsScreen(
+                            strings = s,
+                            settings = mlSettings,
+                            statsOn = showInGameStats,
+                            background = bg,
+                            accent = accent,
+                            accentInk = accentInk,
+                            onSettingsChange = { updateSettings(it) },
+                            onToggleStats = { showInGameStats = it },
+                            onResume = { pauseOpen = false },
+                            onEdit = {
+                                pauseOpen = false
                                 editingControllerLayout = true
                             },
-                            onExitStream = { closeGame() },
-                            modifier = Modifier.align(Alignment.TopEnd),
+                            onExit = { closeGame() },
                         )
                     }
                 }
@@ -1990,6 +2119,8 @@ private fun VoyagerCloudApp(
                 VirtualGamepadOverlay(
                     modifier = Modifier.fillMaxSize(),
                     layout = controllerLayout,
+                        layoutProfile = layoutProfile,
+                        onNextProfile = { switchLayoutProfile() },
                     onLayoutChanged = { updateControllerLayout(it) },
                     editMode = true,
                     onExitEditMode = { editingControllerLayout = false },
@@ -2029,7 +2160,7 @@ private fun VoyagerCloudApp(
         if (showPairDialog) {
             AlertDialog(
                 onDismissRequest = { showPairDialog = false },
-                title = { Text(s.pairWithPc) },
+                title = { GamepadDialogInput(); Text(s.pairWithPc) },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         OutlinedTextField(
@@ -2050,6 +2181,7 @@ private fun VoyagerCloudApp(
                         if (ticketInput.isNotBlank()) {
                             TextButton(
                                 onClick = {
+                                    pairingGeneration++
                                     ticketInput = ""
                                     onClearSavedTicket()
                                     if (sessionHandle != 0L) {
@@ -2091,7 +2223,7 @@ private fun VoyagerCloudApp(
         if (showAddDialog) {
             AlertDialog(
                 onDismissRequest = { showAddDialog = false },
-                title = { Text(s.addCustomGame) },
+                title = { GamepadDialogInput(); Text(s.addCustomGame) },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(
@@ -2135,10 +2267,10 @@ private fun VoyagerCloudApp(
         }
 
         if (showProfileDialog) {
-            val paletteChoices = listOf("#2563EB", "#0E7C5A", "#7C3AED", "#0891B2", "#DC2626", "#D97706")
+            val paletteChoices = listOf(DEFAULT_AVATAR_COLOR, "#2563EB", "#0E7C5A", "#7C3AED", "#0891B2", "#DC2626", "#D97706")
             AlertDialog(
                 onDismissRequest = { showProfileDialog = false },
-                title = { Text(s.customProfile) },
+                title = { GamepadDialogInput(); Text(s.customProfile) },
                 text = {
                     Column(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -2151,20 +2283,11 @@ private fun VoyagerCloudApp(
                             modifier = Modifier
                                 .size(76.dp)
                                 .clip(CircleShape)
-                                .background(badgeColor)
                                 .border(2.dp, Color.White.copy(alpha = 0.7f), CircleShape)
-                                .clickable { avatarPicker.launch("image/*") },
+                                .voyagerFocus().clickable { avatarPicker.launch("image/*") },
                             contentAlignment = Alignment.Center,
                         ) {
-                                val bmp = profileAvatarBitmap
-                                if (bmp != null) {
-                                    androidx.compose.foundation.Image(
-                                        bitmap = bmp.asImageBitmap(),
-                                        contentDescription = "Profile photo",
-                                        modifier = Modifier.fillMaxSize(),
-                                        contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                                    )
-                                }
+                                ProfileAvatar(profileAvatarBitmap, badgeColor)
                             }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(onClick = { avatarPicker.launch("image/*") }) {
@@ -2186,7 +2309,10 @@ private fun VoyagerCloudApp(
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
                             paletteChoices.forEach { hex ->
                                 val c = Color(android.graphics.Color.parseColor(hex))
                                 Box(
@@ -2199,7 +2325,7 @@ private fun VoyagerCloudApp(
                                             color = if (profileColorHex == hex) Color.White else Color.Transparent,
                                             shape = CircleShape,
                                         )
-                                        .clickable { profileColorHex = hex },
+                                        .voyagerFocus().clickable { profileColorHex = hex },
                                 )
                             }
                         }
@@ -2290,6 +2416,107 @@ private fun VoyagerCloudApp(
             )
         }
     }
+    }
+}
+
+@Composable
+private fun GameLaunchScreen(
+    title: String,
+    status: String,
+    game: LibraryGameCard?,
+    art: android.graphics.Bitmap?,
+    bg: Color,
+    accent: Color,
+    accentInk: Color,
+    muted: Color,
+    strings: VoyagerStrings,
+    onContinue: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    Box(Modifier.fillMaxSize().background(bg)) {
+        SeasonalBackdrop(bg, Modifier.matchParentSize())
+        if (game != null) {
+            GameArtwork(
+                title = game.title,
+                appId = game.appId,
+                local = art,
+                isHero = true,
+                fallbackUrl = game.fallbackImageUrl,
+                modifier = Modifier.matchParentSize(),
+            )
+            Box(
+                Modifier.matchParentSize().background(
+                    Brush.linearGradient(
+                        listOf(bg.copy(alpha = 0.96f), bg.copy(alpha = 0.78f), bg.copy(alpha = 0.89f)),
+                    ),
+                ),
+            )
+        }
+
+        BoxWithConstraints(
+            modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = 24.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            val wide = maxWidth >= 620.dp
+            val panel = RoundedCornerShape(24.dp)
+            var visible by remember { mutableStateOf(false) }
+            val reveal by animateFloatAsState(
+                targetValue = if (visible) 1f else 0f,
+                animationSpec = tween(240, easing = FastOutSlowInEasing),
+                label = "launchPanel",
+            )
+            LaunchedEffect(Unit) { visible = true }
+
+            Column(
+                modifier = Modifier
+                    .widthIn(max = if (wide) 560.dp else 420.dp)
+                    .fillMaxWidth()
+                    .graphicsLayer {
+                        alpha = reveal
+                        translationY = (1f - reveal) * 12.dp.toPx()
+                    }
+                    .clip(panel)
+                    .background(lerp(bg, accent, 0.08f).copy(alpha = 0.94f))
+                    .border(1.dp, accent.copy(alpha = 0.28f), panel)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 24.dp, vertical = if (wide) 20.dp else 26.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(33.dp),
+                        color = accent,
+                        strokeWidth = 2.5.dp,
+                    )
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(title, color = Color.White, fontSize = 25.sp, fontWeight = FontWeight.Bold,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        AnimatedContent(
+                            targetState = status,
+                            transitionSpec = {
+                                (fadeIn(tween(160)) + slideInVertically(tween(180)) { it / 3 }) togetherWith fadeOut(tween(100))
+                            },
+                            label = "launchStatus",
+                        ) { text ->
+                            Text(text, color = muted, fontSize = 13.sp, minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+                    TextButton(onClick = onCancel, modifier = Modifier.voyagerFocus(accent)) {
+                        Text(strings.cancel, color = muted)
+                    }
+                    Button(
+                        onClick = onContinue,
+                        modifier = Modifier.voyagerFocus(accent),
+                        colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = accentInk),
+                    ) {
+                        Text(strings.openStreamNow, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -2301,19 +2528,27 @@ private fun XboxGameTile(
     accent: Color,
     onClick: () -> Unit,
 ) {
-    val _unusedAccent = accent
+    val interaction = remember { MutableInteractionSource() }
+    val isPressed by interaction.collectIsPressedAsState()
+    val cardScale by animateFloatAsState(
+        targetValue = if (isPressed) 0.97f else 1f,
+        animationSpec = tween(if (isPressed) 95 else 185, easing = FastOutSlowInEasing),
+        label = "gameTilePress",
+    )
+    val tileShape = RoundedCornerShape(14.dp)
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .aspectRatio(1f)
-            .clip(RoundedCornerShape(10.dp))
-            .background(
-                Brush.linearGradient(
-                    listOf(Color(0xFF21252E), surface, Color(0xFF17191F)),
-                ),
-            )
-            .border(1.dp, border, RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick),
+            .graphicsLayer {
+                scaleX = cardScale
+                scaleY = cardScale
+            }
+            .clip(tileShape)
+            .background(Brush.linearGradient(listOf(lerp(surface, accent, 0.15f), surface)))
+            .border(1.dp, if (isPressed) accent.copy(alpha = 0.72f) else border, tileShape)
+            .voyagerFocus(accent)
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick),
     ) {
         GameArtwork(
             title = game.title,
@@ -2349,29 +2584,14 @@ private fun XboxGameTile(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(14.dp)
-                        .clip(CircleShape)
-                        .background(Color.White),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text("✓", color = Color(0xFF151619), fontSize = 9.sp, fontWeight = FontWeight.ExtraBold)
-                }
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(Color(0x88000000))
-                        .padding(horizontal = 6.dp, vertical = 2.dp),
-                ) {
-                    Text(game.tag, color = Color(0xFFE2E5ED), fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
-                }
-            }
+            Text(
+                text = game.tag,
+                color = Color(0xFFC1D0E5),
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
@@ -2437,7 +2657,7 @@ private fun lookupSteamAppIdByTitle(title: String): String {
         val items = JSONObject(body).optJSONArray("items")
         if (items != null && items.length() > 0) items.getJSONObject(0).optInt("id", 0).takeIf { it > 0 }?.toString() ?: "" else ""
     }.getOrDefault("")
-    steamLookupCache[clean.lowercase()] = found
+    if (found.isNotEmpty()) steamLookupCache[clean.lowercase()] = found
     return found
 }
 
@@ -2452,6 +2672,10 @@ private fun GameArtwork(
 ) {
     val cacheKey = "${if (isHero) "hero" else "cover"}:${appId.ifBlank { title.lowercase() }}"
     val bitmap by produceState<android.graphics.Bitmap?>(artworkCache.get(cacheKey), cacheKey, local) {
+        if (local != null) {
+            value = local
+            return@produceState
+        }
         val cached = artworkCache.get(cacheKey)
         if (cached != null) {
             value = cached
@@ -2480,7 +2704,7 @@ private fun GameArtwork(
         }
         value = resolved ?: local
     }
-    val displayBmp = bitmap ?: local
+    val displayBmp = local ?: bitmap
     displayBmp?.let {
         androidx.compose.foundation.Image(
             bitmap = it.asImageBitmap(),
@@ -2488,5 +2712,33 @@ private fun GameArtwork(
             modifier = modifier,
             contentScale = androidx.compose.ui.layout.ContentScale.Crop,
         )
+    }
+}
+
+private const val DEFAULT_AVATAR_COLOR = "#CCCCCC"
+
+@Composable
+private fun ProfileAvatar(bitmap: android.graphics.Bitmap?, background: Color) {
+    if (bitmap != null) {
+        androidx.compose.foundation.Image(
+            bitmap = bitmap.asImageBitmap(),
+            contentDescription = "Profile photo",
+            modifier = Modifier.fillMaxSize(),
+            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+        )
+    } else {
+        androidx.compose.foundation.Canvas(Modifier.fillMaxSize().background(background)) {
+            val edge = size.minDimension
+            drawCircle(
+                color = Color.White,
+                radius = 0.185f * edge,
+                center = androidx.compose.ui.geometry.Offset(center.x, 0.46f * edge),
+            )
+            drawOval(
+                color = Color.White,
+                topLeft = androidx.compose.ui.geometry.Offset(center.x - 0.34f * edge, 0.69f * edge),
+                size = androidx.compose.ui.geometry.Size(0.68f * edge, 0.67f * edge),
+            )
+        }
     }
 }

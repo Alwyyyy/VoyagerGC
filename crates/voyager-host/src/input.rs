@@ -90,7 +90,8 @@ impl VirtualGamepadBridge {
     /// Applies an incoming gamepad packet only if its sequence number is fresher (UDP reorder guard),
     /// and injects the mapped XUSB report into ViGEmBus when available.
     pub fn apply_input(&mut self, seq: u32, state: GamepadState) -> bool {
-        if seq <= self.last_seq && self.total_packets > 0 {
+        let advance = seq.wrapping_sub(self.last_seq);
+        if self.total_packets > 0 && (advance == 0 || advance >= 1 << 31) {
             return false;
         }
         self.last_seq = seq;
@@ -134,6 +135,10 @@ impl VirtualGamepadBridge {
 
     /// Explicitly unplugs any active virtual controller (also happens automatically on Drop).
     pub fn disconnect(&mut self) {
+        self.last_seq = 0;
+        self.total_packets = 0;
+        self.last_state = GamepadState::default();
+        self.last_report = XusbGamepadReport::default();
         #[cfg(windows)]
         {
             if let Some(mut active) = self.vigem_target.take() {

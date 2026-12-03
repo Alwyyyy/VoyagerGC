@@ -97,6 +97,7 @@ struct HttpRequest {
     method: String,
     path: String,
     query: String,
+    local_picker: bool,
     body: Vec<u8>,
 }
 
@@ -127,7 +128,9 @@ impl HttpResponse {
     fn error(status: u16, message: &str) -> Self {
         let reason = match status {
             400 => "Bad Request",
+            403 => "Forbidden",
             404 => "Not Found",
+            409 => "Conflict",
             405 => "Method Not Allowed",
             413 => "Payload Too Large",
             _ => "Internal Server Error",
@@ -228,10 +231,17 @@ async fn read_http_request(stream: &mut TcpStream) -> anyhow::Result<Option<Http
     };
 
     let mut content_length = 0usize;
+    let mut picker_header = false;
+    let mut local_host = false;
     for line in lines {
         if let Some((k, v)) = line.split_once(':') {
             if k.trim().eq_ignore_ascii_case("content-length") {
                 content_length = v.trim().parse::<usize>().unwrap_or(0);
+            } else if k.eq_ignore_ascii_case("x-voyager-picker") {
+                picker_header = v.trim() == "1";
+            } else if k.eq_ignore_ascii_case("host") {
+                let host = v.trim().split(':').next().unwrap_or_default();
+                local_host = matches!(host, "localhost" | "127.0.0.1");
             }
         }
     }
@@ -256,6 +266,7 @@ async fn read_http_request(stream: &mut TcpStream) -> anyhow::Result<Option<Http
         method,
         path,
         query,
+        local_picker: picker_header && local_host && stream.peer_addr()?.ip().is_loopback(),
         body,
     }))
 }
@@ -310,11 +321,51 @@ async fn route_request(req: HttpRequest, state: Arc<HostRuntimeState>) -> HttpRe
         ("GET", "/favicon.png") | ("GET", "/favicon.ico") => {
             HttpResponse::ok_bytes("image/png", FAVICON_PNG.to_vec())
         }
+        ("GET", "/season/orbit.png") => HttpResponse::ok_bytes(
+            "image/png",
+            include_bytes!("../../../android/app/src/main/res/drawable-nodpi/voyager_orbit.png")
+                .to_vec(),
+        ),
+        ("GET", "/season/winter.png") => HttpResponse::ok_bytes(
+            "image/png",
+            include_bytes!("../../../android/app/src/main/res/drawable-nodpi/voyager_winter.png")
+                .to_vec(),
+        ),
+        ("GET", "/season/christmas.png") => HttpResponse::ok_bytes(
+            "image/png",
+            include_bytes!(
+                "../../../android/app/src/main/res/drawable-nodpi/voyager_christmas.png"
+            )
+            .to_vec(),
+        ),
+        ("GET", "/season/halloween.png") => HttpResponse::ok_bytes(
+            "image/png",
+            include_bytes!(
+                "../../../android/app/src/main/res/drawable-nodpi/voyager_halloween.png"
+            )
+            .to_vec(),
+        ),
+        ("GET", "/season/ramadan.png") => HttpResponse::ok_bytes(
+            "image/png",
+            include_bytes!("../../../android/app/src/main/res/drawable-nodpi/voyager_ramadan.png")
+                .to_vec(),
+        ),
+        ("GET", "/season/valentine.png") => HttpResponse::ok_bytes(
+            "image/png",
+            include_bytes!(
+                "../../../android/app/src/main/res/drawable-nodpi/voyager_valentine.png"
+            )
+            .to_vec(),
+        ),
         ("GET", "/api/status") => handle_get_status(&state).await,
         ("GET", "/api/qr.svg") => handle_get_qr(&state).await,
         ("GET", "/api/games") => {
             let list = state.games.lock().await;
             HttpResponse::json(&map_games_json(&list))
+        }
+        ("POST", "/api/games/pick-executable") if req.local_picker => pick_executable().await,
+        ("POST", "/api/games/pick-executable") => {
+            HttpResponse::error(403, "Open the dashboard on this PC to browse its files.")
         }
         ("POST", "/api/games") => handle_add_game(&state, &req.body).await,
         ("POST", "/api/games/rescan") => handle_rescan_games(&state).await,
@@ -334,8 +385,13 @@ async fn route_request(req: HttpRequest, state: Arc<HostRuntimeState>) -> HttpRe
             handle_get_cover(&state, id_str).await
         }
         ("POST", p) if p.starts_with("/api/games/") && p.ends_with("/launch") => {
-            let inner = &p["/api/games/".len()..p.len() - "/launch".len()];
-            handle_launch_game(&state, inner, &req.body).await
+            match p
+                .strip_prefix("/api/games/")
+                .and_then(|rest| rest.strip_suffix("/launch"))
+            {
+                Some(inner) => handle_launch_game(&state, inner, &req.body).await,
+                None => HttpResponse::error(400, "Invalid game ID"),
+            }
         }
         ("DELETE", p) if p.starts_with("/api/games/") => {
             let id_str = &p["/api/games/".len()..];
@@ -424,13 +480,75 @@ async fn handle_get_cover(state: &HostRuntimeState, id_str: &str) -> HttpRespons
     HttpResponse::error(404, "Cover image unavailable")
 }
 
+#[cfg(windows)]
+async fn pick_executable() -> HttpResponse {
+    static PICKER: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+    let Ok(permit) = PICKER.try_acquire() else {
+        return HttpResponse::error(409, "The Windows file picker is already open.");
+    };
+    match tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        pick_windows_executable()
+    })
+    .await
+    {
+        Ok(Ok(path)) => HttpResponse::json(&serde_json::json!({ "path": path })),
+        Ok(Err(code)) => {
+            HttpResponse::error(500, &format!("Windows file picker failed ({code:#x})."))
+        }
+        Err(err) => HttpResponse::error(500, &err.to_string()),
+    }
+}
+
+#[cfg(windows)]
+fn pick_windows_executable() -> Result<Option<String>, u32> {
+    use windows_sys::Win32::UI::Controls::Dialogs::{
+        CommDlgExtendedError, GetOpenFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR,
+        OFN_PATHMUSTEXIST, OPENFILENAMEW,
+    };
+    let filter: Vec<u16> = "Windows executable (*.exe)\0*.exe\0\0"
+        .encode_utf16()
+        .collect();
+    let title: Vec<u16> = "Voyager GC - Select game executable\0"
+        .encode_utf16()
+        .collect();
+    let mut path = vec![0u16; 32_768];
+    let mut dialog: OPENFILENAMEW = unsafe { std::mem::zeroed() };
+    dialog.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+    dialog.lpstrFilter = filter.as_ptr();
+    dialog.lpstrTitle = title.as_ptr();
+    dialog.lpstrFile = path.as_mut_ptr();
+    dialog.nMaxFile = path.len() as u32;
+    dialog.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if unsafe { GetOpenFileNameW(&mut dialog) } == 0 {
+        let error = unsafe { CommDlgExtendedError() };
+        return if error == 0 { Ok(None) } else { Err(error) };
+    }
+    let len = path
+        .iter()
+        .position(|&unit| unit == 0)
+        .unwrap_or(path.len());
+    Ok(Some(String::from_utf16_lossy(&path[..len])))
+}
+
+#[cfg(not(windows))]
+async fn pick_executable() -> HttpResponse {
+    HttpResponse::error(404, "The executable picker is available on Windows.")
+}
+
 async fn handle_add_game(state: &HostRuntimeState, body: &[u8]) -> HttpResponse {
     let req: AddGameRequest = match serde_json::from_slice(body) {
         Ok(v) => v,
         Err(err) => return HttpResponse::error(400, &format!("Invalid JSON: {err}")),
     };
     let title = req.title.trim().to_string();
-    let exe = req.exe.trim().to_string();
+    let exe = req.exe.trim();
+    let exe = exe
+        .strip_prefix('"')
+        .and_then(|path| path.strip_suffix('"'))
+        .unwrap_or(exe)
+        .trim()
+        .to_string();
     if title.is_empty() || exe.is_empty() {
         return HttpResponse::error(400, "Game title and executable path are required");
     }
@@ -459,6 +577,7 @@ async fn handle_add_game(state: &HostRuntimeState, body: &[u8]) -> HttpResponse 
         cfg.custom_games.push(entry.clone());
         if state.persist_config {
             if let Err(err) = config::save_config(&cfg) {
+                cfg.custom_games.pop();
                 return HttpResponse::error(500, &format!("Failed to save config: {err}"));
             }
         }
@@ -832,21 +951,13 @@ async fn handle_store_install(state: &HostRuntimeState, body: &[u8]) -> HttpResp
 }
 
 async fn handle_stop_stream(state: &HostRuntimeState) -> HttpResponse {
-    state.stream_active.store(false, Ordering::SeqCst);
-    state.gamepad.lock().await.disconnect();
-    if let Some(mut guard) = state.active_guard.lock().await.take() {
-        guard.restore_now();
-    }
-    {
-        let mut sess = state.session.lock().await;
-        sess.active_game_title = None;
-    }
+    state.stream_stop_tx.send_modify(|_| ());
     state
         .push_event("INFO", "Active stream stopped from dashboard")
         .await;
     HttpResponse::json(&serde_json::json!({
         "ok": true,
-        "message": "Active stream stopped and displays restored."
+        "message": "Stream stop requested."
     }))
 }
 
@@ -862,6 +973,88 @@ mod tests {
     use tokio::sync::{watch, Mutex};
     use voyager_protocol::abr::{AbrConfig, AbrController};
     use voyager_protocol::pairing::PairingTicket;
+
+    #[tokio::test]
+    async fn sends_video_over_the_live_encrypted_path() {
+        use voyager_protocol::media::{FrameReassembler, VideoCodecFormat};
+        use voyager_protocol::packet::Packet;
+        use voyager_transport::{
+            crypto::PeerRole,
+            session::{EncryptedUdpEndpoint, MAX_UDP_DATAGRAM},
+        };
+
+        let state = mock_state();
+        state.stream_active.store(true, Ordering::SeqCst);
+        state.stream_generation.store(1, Ordering::SeqCst);
+        let key = [7u8; 32];
+        let host = Arc::new(
+            EncryptedUdpEndpoint::bind("127.0.0.1:0".parse().unwrap(), key, PeerRole::Host)
+                .await
+                .unwrap(),
+        );
+        let phone =
+            EncryptedUdpEndpoint::bind("127.0.0.1:0".parse().unwrap(), key, PeerRole::Client)
+                .await
+                .unwrap();
+        let target = crate::ReplyTarget::Udp(phone.local_addr().unwrap());
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        let sender = tokio::spawn(crate::send_stream_media(
+            host,
+            Arc::clone(&state),
+            1,
+            target.clone(),
+            rx,
+        ));
+        let capture_state = Arc::clone(&state);
+        let capture = std::thread::spawn(move || {
+            crate::run_live_capture_stream_thread(
+                (3500, 10),
+                tx,
+                capture_state,
+                1,
+                44,
+                target,
+                640,
+                360,
+                60,
+                0,
+                VideoCodecFormat::H264AnnexB,
+                None,
+                false,
+            );
+        });
+
+        let received = tokio::time::timeout(std::time::Duration::from_secs(6), async {
+            let mut buf = Box::new([0; MAX_UDP_DATAGRAM]);
+            let mut reassembler = FrameReassembler::for_stream(44);
+            let mut frames = Vec::new();
+            while frames.len() < 16 {
+                let (packet, _) = phone.recv_packet_with_buffer(&mut buf).await.unwrap();
+                let Packet::VideoShard(shard) = packet else {
+                    continue;
+                };
+                if let Some(frame) = reassembler.push_shard(shard) {
+                    frames.push(frame);
+                }
+            }
+            frames
+        })
+        .await;
+        state.stream_active.store(false, Ordering::SeqCst);
+        tokio::task::spawn_blocking(move || capture.join())
+            .await
+            .unwrap()
+            .unwrap();
+        sender.await.unwrap();
+        let frames = received.expect("live stream should send complete frames over UDP");
+        assert!(frames[0].is_keyframe);
+        assert!(frames.iter().all(|frame| !frame.data.is_empty()));
+        eprintln!(
+            "Received {} complete live {:?} frames",
+            frames.len(),
+            frames[0].codec
+        );
+    }
 
     fn mock_state() -> Arc<HostRuntimeState> {
         let (ticket, _) = PairingTicket::generate("Unit-Test-Host", "127.0.0.1", 48900, None);
@@ -893,6 +1086,7 @@ mod tests {
             abr: Arc::new(Mutex::new(AbrController::new(AbrConfig::default()))),
             session: Mutex::new(LiveSessionSnapshot::default()),
             events: Mutex::new(VecDeque::new()),
+            stream_stop_tx: watch::channel(()).0,
             shutdown_tx: tx,
             relay_tx,
             persist_config: false,
@@ -908,6 +1102,7 @@ mod tests {
                 method: "GET".into(),
                 path: "/".into(),
                 query: String::new(),
+                local_picker: false,
                 body: Vec::new(),
             },
             Arc::clone(&state),
@@ -923,6 +1118,7 @@ mod tests {
                 method: "GET".into(),
                 path: "/api/status".into(),
                 query: String::new(),
+                local_picker: false,
                 body: Vec::new(),
             },
             Arc::clone(&state),
@@ -941,6 +1137,7 @@ mod tests {
                 method: "GET".into(),
                 path: "/api/qr.svg".into(),
                 query: String::new(),
+                local_picker: false,
                 body: Vec::new(),
             },
             Arc::clone(&state),
@@ -954,12 +1151,16 @@ mod tests {
                 method: "POST".into(),
                 path: "/api/games".into(),
                 query: String::new(),
-                body: br#"{"title":"Hades","exe":"C:\\Games\\Hades.exe","cover":null}"#.to_vec(),
+                local_picker: false,
+                body: br#"{"title":"Hades","exe":"\"C:\\Games\\Hades.exe\"","cover":null}"#
+                    .to_vec(),
             },
             Arc::clone(&state),
         )
         .await;
         assert_eq!(add.status, 200);
+        let response: serde_json::Value = serde_json::from_slice(&add.body).expect("json");
+        assert_eq!(response["games"][0]["launch_target"], r"C:\Games\Hades.exe");
         let added_json: serde_json::Value = serde_json::from_slice(&add.body).expect("json");
         let id = added_json["games"][0]["id"].as_str().unwrap().to_string();
 
@@ -968,6 +1169,7 @@ mod tests {
                 method: "DELETE".into(),
                 path: format!("/api/games/{id}"),
                 query: String::new(),
+                local_picker: false,
                 body: Vec::new(),
             },
             Arc::clone(&state),

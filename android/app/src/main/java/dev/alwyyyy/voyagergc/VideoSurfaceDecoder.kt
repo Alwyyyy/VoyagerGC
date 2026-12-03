@@ -7,6 +7,7 @@ import android.media.MediaFormat
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
+import android.util.Log
 import android.view.Choreographer
 import android.view.Surface
 import kotlin.math.max
@@ -17,8 +18,10 @@ enum class FramePacingMode { MIN_LATENCY, BALANCED, PREFER_SMOOTHNESS_VSYNC, CAP
 data class DecoderStats(
     val decodeMs: Double,
     val queuedFrames: Int,
+    val queuedInputFrames: Int,
     val totalFramesDecoded: Long,
     val droppedFrames: Long,
+    val renderedFrames: Long,
 )
 
 data class SessionSummary(
@@ -53,7 +56,8 @@ class VideoSurfaceDecoder {
     private var configuredHeight = 0
     private var configuredMime = ""
     private val inputBuffers = ArrayDeque<Int>()
-    private var pendingOutputIndex = -1
+    private val pendingOutputs = ArrayDeque<Int>(2)
+    private var balancedDeadlineNanos = 0L
     private var pendingJpeg: ByteArray? = null
     private var renderPosted = false
     private var targetFps = 60
@@ -75,12 +79,12 @@ class VideoSurfaceDecoder {
     private var decoded = 0L
     private var dropped = 0L
     private var rendered = 0L
-    private var outputQueued = false
+    private var queuedOutputFrames = 0
     private var startedAtNanos: Long? = null
     private var summary: SessionSummary? = null
 
     fun snapshotStats(): DecoderStats = synchronized(queueLock) {
-        DecoderStats(decodeMs, frames.size + submitted.size + if (outputQueued) 1 else 0, decoded, dropped)
+        DecoderStats(decodeMs, frames.size + submitted.size + queuedOutputFrames, frames.size, decoded, dropped, rendered)
     }
 
     /** Retrieves the most recently finished session once the decoder thread has stopped it. */
@@ -127,7 +131,9 @@ class VideoSurfaceDecoder {
 
     fun setTargetFrameRate(fps: Int, panelHz: Float) {
         handler.post {
-            targetFps = fps.coerceIn(15, 240)
+            val newFps = fps.coerceIn(15, 240)
+            if (targetFps != newFps) balancedDeadlineNanos = 0L
+            targetFps = newFps
             displayRefreshHz = panelHz.coerceIn(30f, 240f)
             surface?.let { applySurfaceFrameRate(it, targetFps.toFloat()) }
         }
@@ -142,6 +148,21 @@ class VideoSurfaceDecoder {
             if (pacingMode != mode) {
                 cancelRender()
                 pacingMode = mode
+                balancedDeadlineNanos = 0L
+                if (mode != FramePacingMode.BALANCED) {
+                    val active = codec
+                    val keep = if (mode == FramePacingMode.MIN_LATENCY) 0 else 1
+                    while (pendingOutputs.size > keep) {
+                        val index = pendingOutputs.removeFirst()
+                        if (active != null) runCatching { active.releaseOutputBuffer(index, false) }
+                        synchronized(queueLock) { dropped++ }
+                    }
+                    if (keep == 0 && pendingJpeg != null) {
+                        pendingJpeg = null
+                        synchronized(queueLock) { dropped++ }
+                    }
+                    updateOutputCount()
+                }
                 scheduleRender()
             }
         }
@@ -166,19 +187,23 @@ class VideoSurfaceDecoder {
     fun attachSurface(newSurface: Surface?) {
         handler.post {
             if (surface !== newSurface) {
-                resetInput()
+                val hadSurface = surface != null
                 stopCodecOnThread()
+                if (hadSurface || newSurface == null) resetInput()
                 surface = newSurface
-                newSurface?.let { applySurfaceFrameRate(it, targetFps.toFloat()) }
+            }
+            if (newSurface?.isValid == true) {
+                applySurfaceFrameRate(newSurface, targetFps.toFloat())
+                feedCodec()
             }
         }
     }
 
     // Returns false when the stream needs a fresh IDR to resume after input overload.
     fun submitFrame(data: ByteArray, width: Int, height: Int, codecId: Int, isKeyframe: Boolean): Boolean {
-        if (data.isEmpty()) return true
+        if (data.isEmpty()) return false
         synchronized(queueLock) {
-            if (closed) return true
+            if (closed) return false
             if (startedAtNanos == null) startedAtNanos = System.nanoTime()
             val frame = Frame(data, width, height, codecId, isKeyframe)
             if (codecId == 0) {
@@ -186,9 +211,18 @@ class VideoSurfaceDecoder {
                 awaitingKeyframe = true
             } else {
                 val oldest = frames.firstOrNull()
-                if (frames.size >= 4 || (oldest != null && frame.receivedUs - oldest.receivedUs > 35_000)) {
-                    dropQueuedInput()
+                if (frames.size >= 6 || (oldest != null && frame.receivedUs - oldest.receivedUs > 70_000)) {
+                    if (!isKeyframe && oldest?.isKeyframe == true && matchesFrameFormat(oldest, frame)) {
+                        dropped += frames.size
+                        frames.clear()
+                        frames.addLast(oldest)
+                    } else {
+                        dropQueuedInput()
+                    }
                     awaitingKeyframe = true
+                }
+                if (isKeyframe && oldest?.isKeyframe == true && frames.isNotEmpty()) {
+                    dropQueuedInput()
                 }
                 if (awaitingKeyframe && !isKeyframe) {
                     dropped++
@@ -208,12 +242,11 @@ class VideoSurfaceDecoder {
         }
     }
 
+    private fun matchesFrameFormat(first: Frame, second: Frame) =
+        first.codecId == second.codecId && first.width == second.width && first.height == second.height
+
     private fun feedCodec() {
-        val targetSurface = surface
-        if (targetSurface == null || !targetSurface.isValid) {
-            resetInput()
-            return
-        }
+        val targetSurface = surface?.takeIf { it.isValid } ?: return
         try {
             while (true) {
                 val frame = synchronized(queueLock) {
@@ -230,14 +263,14 @@ class VideoSurfaceDecoder {
                     } else {
                         synchronized(queueLock) {
                             if (pendingJpeg != null) dropped++
-                            outputQueued = true
+                            queuedOutputFrames = 1
                         }
                         pendingJpeg = frame.data
                         scheduleRender()
                     }
                     continue
                 }
-                if (!frame.isKeyframe && System.nanoTime() / 1_000 - frame.receivedUs > 35_000) {
+                if (!frame.isKeyframe && System.nanoTime() / 1_000 - frame.receivedUs > 70_000) {
                     synchronized(queueLock) { dropped++ }
                     resetInput()
                     return
@@ -250,21 +283,17 @@ class VideoSurfaceDecoder {
                     }
                     stopCodecOnThread()
                     configureCodec(targetSurface, frame)
-                }
-                val active = codec ?: return
-                val index = inputBuffers.removeFirstOrNull()
-                if (index == null) {
+                    // MediaCodec delivers input buffers asynchronously on this Handler.
+                    // Keep the first IDR available until that callback can take it.
                     synchronized(queueLock) {
-                        if (frames.size < 2 && !awaitingKeyframe) {
+                        if (frames.firstOrNull()?.isKeyframe != true) {
                             frames.addFirst(frame)
-                        } else {
-                            dropQueuedInput()
-                            dropped++
-                            awaitingKeyframe = true
                         }
                     }
                     return
                 }
+                val active = codec ?: return
+                val index = inputBuffers.removeFirst()
                 val input = checkNotNull(active.getInputBuffer(index))
                 input.clear()
                 input.put(frame.data)
@@ -274,7 +303,8 @@ class VideoSurfaceDecoder {
                 synchronized(queueLock) { submitted[pts] = System.nanoTime() }
                 active.queueInputBuffer(index, 0, frame.data.size, pts, flags)
             }
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            Log.w("VoyagerVideoDecoder", "Decoder input failed", error)
             resetInput()
             stopCodecOnThread()
         }
@@ -292,22 +322,23 @@ class VideoSurfaceDecoder {
         try {
             configureCodec(targetSurface, frame, tryHdr)
         } catch (error: Exception) {
-            if (!tryHdr) throw error
-            hdrRejected = true
+            Log.w("VoyagerVideoDecoder", "Retrying MediaCodec with basic settings", error)
+            if (tryHdr) hdrRejected = true
             stopCodecOnThread()
-            configureCodec(targetSurface, frame, false)
+            configureCodec(targetSurface, frame, tryHdr = false, tuneLatency = false)
         }
     }
 
-    private fun configureCodec(targetSurface: Surface, frame: Frame, tryHdr: Boolean) {
+    private fun configureCodec(targetSurface: Surface, frame: Frame, tryHdr: Boolean, tuneLatency: Boolean = true) {
         val mime = mimeFor(frame.codecId)
         val format = MediaFormat.createVideoFormat(mime, frame.width, frame.height)
-        val opRate = max(targetFps, displayRefreshHz.roundToInt()).coerceIn(30, 240)
         format.setInteger(MediaFormat.KEY_FRAME_RATE, targetFps)
-        format.setInteger(MediaFormat.KEY_OPERATING_RATE, opRate)
-        format.setInteger(MediaFormat.KEY_PRIORITY, 0)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+        if (tuneLatency) {
+            format.setInteger(MediaFormat.KEY_OPERATING_RATE, targetFps)
+            format.setInteger(MediaFormat.KEY_PRIORITY, 0)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+            }
         }
         format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, max(frame.width * frame.height, frame.data.size))
 
@@ -341,12 +372,13 @@ class VideoSurfaceDecoder {
                         synchronized(queueLock) { rendered++ }
                         return
                     }
-                    if (pendingOutputIndex >= 0) {
-                        mc.releaseOutputBuffer(pendingOutputIndex, false)
+                    val capacity = if (pacingMode == FramePacingMode.BALANCED) 2 else 1
+                    if (pendingOutputs.size >= capacity) {
+                        mc.releaseOutputBuffer(pendingOutputs.removeFirst(), false)
                         synchronized(queueLock) { dropped++ }
                     }
-                    pendingOutputIndex = index
-                    synchronized(queueLock) { outputQueued = true }
+                    pendingOutputs.addLast(index)
+                    updateOutputCount()
                     scheduleRender()
                 } catch (_: Exception) {
                     resetInput()
@@ -358,6 +390,7 @@ class VideoSurfaceDecoder {
 
             override fun onError(mc: MediaCodec, error: MediaCodec.CodecException) {
                 if (mc === codec) {
+                    Log.w("VoyagerVideoDecoder", "MediaCodec reported " + error.diagnosticInfo, error)
                     if (hdrAttempted) hdrRejected = true
                     resetInput()
                     stopCodecOnThread()
@@ -372,13 +405,16 @@ class VideoSurfaceDecoder {
         applySurfaceFrameRate(targetSurface, targetFps.toFloat())
     }
 
+    private fun updateOutputCount() = synchronized(queueLock) {
+        queuedOutputFrames = pendingOutputs.size + if (pendingJpeg == null) 0 else 1
+    }
+
     private fun scheduleRender() {
-        if (renderPosted || (pendingOutputIndex < 0 && pendingJpeg == null)) return
+        if (renderPosted || (pendingOutputs.isEmpty() && pendingJpeg == null)) return
         renderPosted = true
         when (pacingMode) {
             FramePacingMode.MIN_LATENCY -> handler.post(immediateRender)
-            FramePacingMode.BALANCED -> handler.postDelayed(immediateRender, 2)
-            FramePacingMode.PREFER_SMOOTHNESS_VSYNC ->
+            FramePacingMode.BALANCED, FramePacingMode.PREFER_SMOOTHNESS_VSYNC ->
                 Choreographer.getInstance().postFrameCallback(vsyncCallback)
             FramePacingMode.CAP_TO_FPS -> {
                 val delay = (nextRenderNanos() - System.nanoTime()).coerceAtLeast(0)
@@ -391,7 +427,7 @@ class VideoSurfaceDecoder {
 
     private fun cancelRender() {
         if (!renderPosted) return
-        if (pacingMode == FramePacingMode.PREFER_SMOOTHNESS_VSYNC) {
+        if (pacingMode == FramePacingMode.PREFER_SMOOTHNESS_VSYNC || pacingMode == FramePacingMode.BALANCED) {
             Choreographer.getInstance().removeFrameCallback(vsyncCallback)
         } else {
             handler.removeCallbacks(immediateRender)
@@ -404,10 +440,24 @@ class VideoSurfaceDecoder {
             scheduleRender()
             return
         }
+        if (pacingMode == FramePacingMode.BALANCED && frameTimeNanos != null) {
+            val period = 1_000_000_000L / targetFps
+            val halfRefreshPeriod = (500_000_000L / displayRefreshHz).toLong()
+            if (frameTimeNanos + halfRefreshPeriod < balancedDeadlineNanos) {
+                scheduleRender()
+                return
+            }
+            // An accumulated deadline supports ratios such as 60 FPS on a 90 Hz panel.
+            balancedDeadlineNanos = if (frameTimeNanos - balancedDeadlineNanos >= period) {
+                frameTimeNanos + period
+            } else {
+                balancedDeadlineNanos + period
+            }
+        }
         val jpeg = pendingJpeg
         if (jpeg != null) {
             pendingJpeg = null
-            synchronized(queueLock) { outputQueued = false }
+            updateOutputCount()
             val target = surface
             if (target == null || !target.isValid) {
                 synchronized(queueLock) { dropped++ }
@@ -417,10 +467,8 @@ class VideoSurfaceDecoder {
             return
         }
         val active = codec ?: return
-        val index = pendingOutputIndex
-        if (index < 0) return
-        pendingOutputIndex = -1
-        synchronized(queueLock) { outputQueued = false }
+        val index = pendingOutputs.removeFirstOrNull() ?: return
+        updateOutputCount()
         try {
             if (frameTimeNanos != null) {
                 active.releaseOutputBuffer(index, frameTimeNanos)
@@ -429,6 +477,7 @@ class VideoSurfaceDecoder {
             }
             lastRenderNanos = System.nanoTime()
             synchronized(queueLock) { rendered++ }
+            scheduleRender()
         } catch (_: Exception) {
             resetInput()
             stopCodecOnThread()
@@ -496,13 +545,25 @@ class VideoSurfaceDecoder {
         frames.clear()
     }
 
-    fun stopCodec() {
+    fun resetStream() {
+        synchronized(queueLock) {
+            resetInput()
+            handler.post {
+                stopCodecOnThread()
+                lastRenderNanos = 0L
+                feedCodec()
+            }
+        }
+    }
+
+    fun stopCodec(onStopped: ((SessionSummary?) -> Unit)? = null) {
         handler.post {
             resetInput()
             stopCodecOnThread()
             finishSession()
             lastRenderNanos = 0L
             hdrRejected = false
+            onStopped?.invoke(consumeSessionSummary())
         }
     }
 
@@ -518,11 +579,12 @@ class VideoSurfaceDecoder {
         codec = null
         cancelRender()
         synchronized(queueLock) {
-            dropped += submitted.size + if (outputQueued) 1 else 0
+            dropped += submitted.size + queuedOutputFrames
             submitted.clear()
-            outputQueued = false
+            queuedOutputFrames = 0
         }
-        pendingOutputIndex = -1
+        pendingOutputs.clear()
+        balancedDeadlineNanos = 0L
         pendingJpeg = null
         inputBuffers.clear()
         configuredWidth = 0

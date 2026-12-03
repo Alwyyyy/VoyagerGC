@@ -49,6 +49,7 @@ pub struct AbrDecision {
 pub struct AbrController {
     config: AbrConfig,
     current_bitrate_kbps: u32,
+    stream_ceiling_kbps: u32,
     current_fec_percentage: u8,
     baseline_rtt_ms: f32,
     ewma_rtt_ms: f32,
@@ -64,12 +65,21 @@ impl AbrController {
         Self {
             config,
             current_bitrate_kbps: start,
+            stream_ceiling_kbps: config.max_bitrate_kbps,
             current_fec_percentage: 10,
             baseline_rtt_ms: 0.0,
             ewma_rtt_ms: 0.0,
             ewma_jitter_ms: 0.0,
             stable_ticks: 0,
         }
+    }
+
+    pub fn set_stream_ceiling(&mut self, ceiling_kbps: Option<u32>) {
+        self.stream_ceiling_kbps = ceiling_kbps
+            .unwrap_or(self.config.max_bitrate_kbps)
+            .min(self.config.max_bitrate_kbps);
+        self.current_bitrate_kbps = self.current_bitrate_kbps.min(self.stream_ceiling_kbps);
+        self.stable_ticks = 0;
     }
 
     pub fn current_bitrate_kbps(&self) -> u32 {
@@ -100,21 +110,27 @@ impl AbrController {
         }
 
         let rtt_inflation = self.ewma_rtt_ms - self.baseline_rtt_ms;
-        let severe = sample.packet_loss_pct >= 3.0
-            || rtt_inflation >= 35.0
-            || sample.client_queue_frames >= 2;
+        let queue_overload = sample.client_queue_frames >= 2;
+        let severe = sample.packet_loss_pct >= 3.0 || rtt_inflation >= 35.0 || queue_overload;
+        let min_bitrate = self
+            .config
+            .min_bitrate_kbps
+            .min((self.stream_ceiling_kbps / 2).max(500));
         let bt_spike = self.config.bt_coexistence_guard
             && (jitter >= 15.0 || rtt_inflation >= 15.0 || sample.packet_loss_pct >= 1.0);
 
         if severe {
             self.stable_ticks = 0;
-            let dropped = ((self.current_bitrate_kbps as f32) * 0.65) as u32;
-            self.current_bitrate_kbps = dropped.max(self.config.min_bitrate_kbps);
-            self.current_fec_percentage = if sample.packet_loss_pct >= 5.0 {
-                25
-            } else {
-                20
-            };
+            let dropped = (u64::from(self.current_bitrate_kbps) * 65 / 100) as u32;
+            self.current_bitrate_kbps = dropped.max(min_bitrate);
+            self.current_fec_percentage =
+                if rtt_inflation >= 35.0 || (queue_overload && sample.packet_loss_pct < 3.0) {
+                    10
+                } else if sample.packet_loss_pct >= 5.0 {
+                    20
+                } else {
+                    15
+                };
             return AbrDecision {
                 target_bitrate_kbps: self.current_bitrate_kbps,
                 fec_percentage: self.current_fec_percentage,
@@ -125,9 +141,9 @@ impl AbrController {
 
         if bt_spike {
             self.stable_ticks = 0;
-            let capped_max = (self.config.max_bitrate_kbps / 2).max(self.config.min_bitrate_kbps);
-            let reduced = ((self.current_bitrate_kbps as f32) * 0.80) as u32;
-            self.current_bitrate_kbps = reduced.clamp(self.config.min_bitrate_kbps, capped_max);
+            let capped_max = (self.stream_ceiling_kbps / 2).max(min_bitrate);
+            let reduced = (u64::from(self.current_bitrate_kbps) * 80 / 100) as u32;
+            self.current_bitrate_kbps = reduced.clamp(min_bitrate, capped_max);
             self.current_fec_percentage = 15;
             return AbrDecision {
                 target_bitrate_kbps: self.current_bitrate_kbps,
@@ -139,9 +155,9 @@ impl AbrController {
 
         self.stable_ticks = self.stable_ticks.saturating_add(1);
         let state =
-            if self.stable_ticks >= 4 && self.current_bitrate_kbps < self.config.max_bitrate_kbps {
+            if self.stable_ticks >= 4 && self.current_bitrate_kbps < self.stream_ceiling_kbps {
                 self.current_bitrate_kbps =
-                    (self.current_bitrate_kbps + 500).min(self.config.max_bitrate_kbps);
+                    (self.current_bitrate_kbps + 500).min(self.stream_ceiling_kbps);
                 self.stable_ticks = 0;
                 CongestionState::Recovering
             } else {
@@ -161,6 +177,30 @@ impl AbrController {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_ceiling_survives_congestion_and_recovery() {
+        let mut abr = AbrController::new(AbrConfig::default());
+        abr.set_stream_ceiling(Some(1500));
+        let calm = NetworkTelemetry {
+            rtt_ms: 45.0,
+            jitter_ms: 1.0,
+            packet_loss_pct: 0.0,
+            decode_ms: 5.0,
+            client_queue_frames: 0,
+        };
+        for _ in 0..15 {
+            assert_eq!(abr.update(calm).target_bitrate_kbps, 1500);
+        }
+        let busy = abr.update(NetworkTelemetry {
+            client_queue_frames: 4,
+            ..calm
+        });
+        assert_eq!(busy.target_bitrate_kbps, 975);
+        assert_eq!(busy.fec_percentage, 10);
+        abr.set_stream_ceiling(Some(900));
+        assert_eq!(abr.update(calm).target_bitrate_kbps, 900);
+    }
 
     #[test]
     fn cuts_bitrate_immediately_on_wifi_bluetooth_spike() {
@@ -189,7 +229,7 @@ mod tests {
         });
         assert_eq!(spike.state, CongestionState::SevereCongestion);
         assert_eq!(spike.target_bitrate_kbps, 6_500);
-        assert_eq!(spike.fec_percentage, 25);
+        assert_eq!(spike.fec_percentage, 10);
         assert!(spike.request_idr_keyframe);
     }
 

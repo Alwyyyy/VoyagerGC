@@ -34,6 +34,12 @@ pub struct LiveSessionSnapshot {
     pub fec_percentage: u8,
     pub rtt_ms: f32,
     pub frames_sent: u64,
+    pub video_capture_fps: f32,
+    pub video_input_fps: f32,
+    pub video_encoded_fps: f32,
+    pub video_send_fps: f32,
+    pub video_wire_kbps: u32,
+    pub video_peak_frame_bytes: usize,
 }
 
 pub struct HostRuntimeState {
@@ -53,6 +59,7 @@ pub struct HostRuntimeState {
     pub abr: Arc<Mutex<AbrController>>,
     pub session: Mutex<LiveSessionSnapshot>,
     pub events: Mutex<VecDeque<HostEvent>>,
+    pub stream_stop_tx: watch::Sender<()>,
     pub shutdown_tx: watch::Sender<bool>,
     pub relay_tx: watch::Sender<Option<String>>,
     pub persist_config: bool,
@@ -73,6 +80,16 @@ impl HostRuntimeState {
             level: level.to_string(),
             message: message.into(),
         });
+    }
+
+    pub async fn clear_stream(&self) {
+        self.stream_active
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        self.idr_requested
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        self.gamepad.lock().await.disconnect();
+        self.active_guard.lock().await.take();
+        self.session.lock().await.active_game_title = None;
     }
 
     pub fn request_shutdown(&self) {

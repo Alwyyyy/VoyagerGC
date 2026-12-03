@@ -4,37 +4,40 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkHorizontally
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -65,31 +68,12 @@ fun PcHostAvatarButton(
                 .border(1.2.dp, if (isOnline) accent.copy(alpha = 0.7f) else border, CircleShape),
             contentAlignment = Alignment.Center,
         ) {
-            Canvas(modifier = Modifier.size(20.dp)) {
-                val stroke = Stroke(width = 1.9.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-                val ink = if (isOnline) Color.White else Color(0xFFA3A8B5)
-                drawRoundRect(
-                    color = ink,
-                    topLeft = Offset(size.width * 0.08f, size.height * 0.14f),
-                    size = Size(size.width * 0.84f, size.height * 0.54f),
-                    cornerRadius = CornerRadius(2.5.dp.toPx(), 2.5.dp.toPx()),
-                    style = stroke,
-                )
-                drawLine(
-                    color = ink,
-                    start = Offset(size.width * 0.5f, size.height * 0.68f),
-                    end = Offset(size.width * 0.5f, size.height * 0.84f),
-                    strokeWidth = 1.9.dp.toPx(),
-                    cap = StrokeCap.Round,
-                )
-                drawLine(
-                    color = ink,
-                    start = Offset(size.width * 0.30f, size.height * 0.86f),
-                    end = Offset(size.width * 0.70f, size.height * 0.86f),
-                    strokeWidth = 1.9.dp.toPx(),
-                    cap = StrokeCap.Round,
-                )
-            }
+            Icon(
+                painter = painterResource(R.drawable.ic_voyager_pc),
+                contentDescription = null,
+                modifier = Modifier.size(22.dp),
+                tint = if (isOnline) accent else Color(0xFFA3A8B5),
+            )
         }
         Box(
             modifier = Modifier
@@ -132,7 +116,11 @@ fun FloatingPillBottomBar(
                 .widthIn(max = 420.dp)
                 .height(62.dp)
                 .clip(RoundedCornerShape(999.dp))
-                .background(Color(0xD616181D))
+                .background(
+                    Brush.verticalGradient(
+                        listOf(lerp(Color(0xFA152133), playGreen, 0.17f), Color(0xFA0B1321)),
+                    ),
+                )
                 .border(1.dp, border.copy(alpha = 0.85f), RoundedCornerShape(999.dp))
                 .pointerInput(tabs.size) {
                     awaitEachGesture {
@@ -186,7 +174,7 @@ fun FloatingPillBottomBar(
                 val pillBg by animateColorAsState(
                     targetValue = when {
                         isPreviewing -> playGreen.copy(alpha = 0.42f)
-                        isSelected -> Color(0xCC272B35)
+                        isSelected -> lerp(Color(0xFF202D43), playGreen, 0.40f)
                         else -> Color.Transparent
                     },
                     animationSpec = tween(160),
@@ -200,6 +188,11 @@ fun FloatingPillBottomBar(
                     },
                     animationSpec = tween(160),
                     label = "pillBorder",
+                )
+                val iconScale by animateFloatAsState(
+                    targetValue = if (isPreviewing) 0.92f else 1f,
+                    animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),
+                    label = "tabIconPress",
                 )
                 val contentTint by animateColorAsState(
                     targetValue = when {
@@ -227,15 +220,20 @@ fun FloatingPillBottomBar(
                             val left = coords.positionInParent().x
                             itemBounds[idx] = left to (left + coords.size.width)
                         }
+                        .voyagerFocus(accent)
+                        .semantics { selected = activeIndex == idx }
+                        .clickable(role = Role.Tab) { onSelectIndex(idx) }
                         .padding(horizontal = if (isSelected) 16.dp else 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    NavVectorIcon(
-                        kind = iconKind,
-                        color = contentTint,
-                        filled = isSelected,
-                    )
+                    Box(Modifier.graphicsLayer { scaleX = iconScale
+                        scaleY = iconScale }) {
+                        NavVectorIcon(
+                            kind = iconKind,
+                            color = contentTint,
+                        )
+                    }
                     AnimatedVisibility(
                         visible = isSelected,
                         enter = fadeIn(tween(140)) + expandHorizontally(tween(180)),
@@ -256,70 +254,55 @@ fun FloatingPillBottomBar(
 }
 
 @Composable
-private fun NavVectorIcon(
-    kind: Int,
-    color: Color,
-    filled: Boolean,
-) {
-    Canvas(modifier = Modifier.size(20.dp)) {
-        val sw = 1.9.dp.toPx()
-        val stroke = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round)
-        when (kind) {
-            0 -> { // Home
-                val p = Path().apply {
-                    moveTo(size.width * 0.14f, size.height * 0.48f)
-                    lineTo(size.width * 0.50f, size.height * 0.15f)
-                    lineTo(size.width * 0.86f, size.height * 0.48f)
-                    lineTo(size.width * 0.86f, size.height * 0.85f)
-                    lineTo(size.width * 0.62f, size.height * 0.85f)
-                    lineTo(size.width * 0.62f, size.height * 0.60f)
-                    lineTo(size.width * 0.38f, size.height * 0.60f)
-                    lineTo(size.width * 0.38f, size.height * 0.85f)
-                    lineTo(size.width * 0.14f, size.height * 0.85f)
-                    close()
+private fun NavVectorIcon(kind: Int, color: Color) {
+    val icon = when (kind) {
+        0 -> R.drawable.ic_voyager_home
+        1 -> R.drawable.ic_voyager_library
+        2 -> R.drawable.ic_voyager_pc
+        else -> R.drawable.ic_voyager_settings
+    }
+    Icon(
+        painter = painterResource(icon),
+        contentDescription = null,
+        modifier = Modifier.size(22.dp),
+        tint = color,
+    )
+}
+
+// Draw the focus ring inside the bounds so it stays visible in clipped cards.
+internal val LocalVoyagerFocusColor = androidx.compose.runtime.staticCompositionLocalOf { Color(0xFF77B9FF) }
+
+internal fun Modifier.voyagerFocus(tint: Color? = null): Modifier = composed {
+    val focusTint = tint ?: LocalVoyagerFocusColor.current
+    var focused by remember { mutableStateOf(false) }
+    this.onFocusChanged { focused = it.isFocused }
+        .border(if (focused) 2.dp else 0.dp, if (focused) focusTint else Color.Transparent, RoundedCornerShape(8.dp))
+}
+
+
+// Compose dialogs have their own Window, so Activity key dispatch does not see these buttons.
+@Composable
+internal fun GamepadDialogInput() {
+    val view = androidx.compose.ui.platform.LocalView.current
+    androidx.compose.runtime.DisposableEffect(view) {
+        val provider = generateSequence(view.parent) { it.parent }
+            .filterIsInstance<androidx.compose.ui.window.DialogWindowProvider>().firstOrNull()
+        val window = provider?.window
+        val original = window?.callback
+        if (window == null || original == null) return@DisposableEffect onDispose {}
+        val callback = object : android.view.Window.Callback by original {
+            override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+                val key = when (event.keyCode) {
+                    android.view.KeyEvent.KEYCODE_BUTTON_A -> android.view.KeyEvent.KEYCODE_DPAD_CENTER
+                    android.view.KeyEvent.KEYCODE_BUTTON_B -> android.view.KeyEvent.KEYCODE_BACK
+                    else -> return original.dispatchKeyEvent(event)
                 }
-                if (filled) drawPath(p, color = color) else drawPath(p, color = color, style = stroke)
-            }
-            1 -> { // Library (2x2 grid)
-                val gap = size.width * 0.12f
-                val cell = (size.width * 0.72f - gap) / 2f
-                val start = size.width * 0.14f
-                val cr = CornerRadius(2.4.dp.toPx(), 2.4.dp.toPx())
-                for (r in 0..1) {
-                    for (c in 0..1) {
-                        val tl = Offset(start + c * (cell + gap), start + r * (cell + gap))
-                        if (filled) {
-                            drawRoundRect(color = color, topLeft = tl, size = Size(cell, cell), cornerRadius = cr)
-                        } else {
-                            drawRoundRect(color = color, topLeft = tl, size = Size(cell, cell), cornerRadius = cr, style = stroke)
-                        }
-                    }
-                }
-            }
-            2 -> { // Desktop monitor
-                drawRoundRect(
-                    color = color,
-                    topLeft = Offset(size.width * 0.10f, size.height * 0.16f),
-                    size = Size(size.width * 0.80f, size.height * 0.52f),
-                    cornerRadius = CornerRadius(2.5.dp.toPx(), 2.5.dp.toPx()),
-                    style = stroke,
-                )
-                drawLine(color, Offset(size.width * 0.5f, size.height * 0.68f), Offset(size.width * 0.5f, size.height * 0.84f), sw, StrokeCap.Round)
-                drawLine(color, Offset(size.width * 0.30f, size.height * 0.85f), Offset(size.width * 0.70f, size.height * 0.85f), sw, StrokeCap.Round)
-            }
-            else -> { // Settings (sliders)
-                val ys = listOf(0.26f, 0.50f, 0.74f)
-                val xs = listOf(0.36f, 0.68f, 0.44f)
-                ys.forEachIndexed { i, yf ->
-                    val y = size.height * yf
-                    drawLine(color, Offset(size.width * 0.12f, y), Offset(size.width * 0.88f, y), sw, StrokeCap.Round)
-                    drawCircle(
-                        color = color,
-                        radius = 2.6.dp.toPx(),
-                        center = Offset(size.width * xs[i], y),
-                    )
-                }
+                return original.dispatchKeyEvent(android.view.KeyEvent(
+                    event.downTime, event.eventTime, event.action, key, event.repeatCount,
+                ))
             }
         }
+        window.callback = callback
+        onDispose { if (window.callback === callback) window.callback = original }
     }
 }

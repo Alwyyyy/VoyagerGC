@@ -77,6 +77,7 @@ async fn session(ws: &mut WebSocketStream<TcpStream>, token: &str) -> Result<()>
         .endpoint
         .send_packet(&Packet::RequestArtwork, client.host_addr)
         .await?;
+    let mut stream_id = 0;
     let mut reassembler = FrameReassembler::new();
     let mut heartbeat = tokio::time::interval(Duration::from_secs(1));
     let mut seq = 0u32;
@@ -88,6 +89,7 @@ async fn session(ws: &mut WebSocketStream<TcpStream>, token: &str) -> Result<()>
     };
     let mut last_frame = None;
     let mut buf = Box::new([0; MAX_UDP_DATAGRAM]);
+    let result = async {
     loop {
         let command = tokio::select! {
             _=heartbeat.tick()=>Packet::Ping{client_time_us:now_micros()},
@@ -102,8 +104,9 @@ async fn session(ws: &mut WebSocketStream<TcpStream>, token: &str) -> Result<()>
                     Packet::RequestKeyframe
                 }else if msg.get("fallback").is_some() && pending.is_some(){
                     codec=VideoCodecFormat::JpegBaseline;
-                    reassembler=FrameReassembler::new();
-                    Packet::StartStream{width:1280,height:720,fps:60,max_frames:0,codec,manual_bitrate_kbps:None,full_range:false,hdr:false}
+                    stream_id=now_micros();
+                    reassembler=FrameReassembler::for_stream(stream_id);
+                    Packet::StartStream{stream_id,width:1280,height:720,fps:60,max_frames:0,codec,manual_bitrate_kbps:None,full_range:false,hdr:false,audio_channels:Some(2)}
                 }else if let Some(state)=msg.get("pad"){
                     seq=seq.wrapping_add(1);
                     Packet::GamepadInput{seq,state:serde_json::from_value::<GamepadState>(state.clone())?}
@@ -117,9 +120,10 @@ async fn session(ws: &mut WebSocketStream<TcpStream>, token: &str) -> Result<()>
                         ws.send(Message::Text(serde_json::json!({"cover":id,"jpeg":jpeg}).to_string())).await?;continue
                     }
                     Packet::SessionStateUpdate(SessionState::InGame{game_id,..}) if pending==Some(game_id)=>{
-                        reassembler=FrameReassembler::new();
+                        stream_id=now_micros();
+                    reassembler=FrameReassembler::for_stream(stream_id);
                         last_frame=None;
-                        Packet::StartStream{width:1280,height:720,fps:60,max_frames:0,codec,manual_bitrate_kbps:None,full_range:false,hdr:false}
+                        Packet::StartStream{stream_id,width:1280,height:720,fps:60,max_frames:0,codec,manual_bitrate_kbps:None,full_range:false,hdr:false,audio_channels:Some(2)}
                     }
                     Packet::VideoShard(shard) if pending.is_some()=>{
                         if let Some(frame)=reassembler.push_shard(shard){
@@ -138,7 +142,8 @@ async fn session(ws: &mut WebSocketStream<TcpStream>, token: &str) -> Result<()>
                         }
                         continue
                     }
-                    Packet::AudioFrame(audio) if pending.is_some()=>{
+                    Packet::AudioFrame(audio) if pending.is_some() && audio.stream_id == stream_id=>{
+                        if audio.channels != 2 {continue}
                         let pcm=decode_stereo_ima_adpcm(&audio.payload);
                         let mut data=vec![0];data.extend(audio.sample_rate_hz.to_le_bytes());
                         for sample in pcm {data.extend(sample.to_le_bytes());}
@@ -153,5 +158,11 @@ async fn session(ws: &mut WebSocketStream<TcpStream>, token: &str) -> Result<()>
             .send_packet(&command, client.host_addr)
             .await?;
     }
-    Ok(())
+        Ok(())
+    }.await;
+    let _ = client
+        .endpoint
+        .send_packet(&Packet::StopStream, client.host_addr)
+        .await;
+    result
 }

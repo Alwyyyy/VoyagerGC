@@ -15,6 +15,8 @@ class AudioStreamPlayer {
     private var track: AudioTrack? = null
     private var currentSampleRate = 0
     private var currentChannels = 0
+    private var pendingSamples: ShortArray? = null
+    private var pendingOffset = 0
     private var equalizerContext: Context? = null
     private var equalizerSessionId: Int? = null
 
@@ -78,7 +80,24 @@ class AudioStreamPlayer {
             currentSampleRate = sr
         }
 
-        track?.write(samples, 0, samples.size, AudioTrack.WRITE_NON_BLOCKING)
+        val active = track ?: return
+        pendingSamples?.let { pending ->
+            val written = active.write(pending, pendingOffset, pending.size - pendingOffset, AudioTrack.WRITE_NON_BLOCKING)
+            if (written < 0) {
+                release()
+                return
+            }
+            pendingOffset += written
+            if (pendingOffset < pending.size) return
+            pendingSamples = null
+        }
+        val written = active.write(samples, 0, samples.size, AudioTrack.WRITE_NON_BLOCKING)
+        if (written < 0) {
+            release()
+        } else if (written < samples.size) {
+            pendingSamples = samples
+            pendingOffset = written
+        }
     }
 
     @Synchronized
@@ -124,6 +143,8 @@ class AudioStreamPlayer {
         closeEqualizerSession()
         val old = track
         track = null
+        pendingSamples = null
+        pendingOffset = 0
         currentSampleRate = 0
         currentChannels = 0
         if (old != null) {

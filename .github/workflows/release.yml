@@ -29,10 +29,10 @@ jobs:
           $version = $tag.TrimStart("v")
           echo "tag=$tag" >> $env:GITHUB_OUTPUT
           echo "version=$version" >> $env:GITHUB_OUTPUT
-      - name: Build release host and client binaries (Win10/11 static CRT)
+      - name: Build release host binary (Win10/11 static CRT)
         env:
           RUSTFLAGS: "-C target-feature=+crt-static"
-        run: cargo build --release -p voyager-host -p voyager-client-core --bins
+        run: cargo build --release -p voyager-host --bin voyager-gc-host
       - name: Build Windows Setup Installer (Inno Setup)
         shell: pwsh
         run: |
@@ -41,7 +41,6 @@ jobs:
           & $iscc "/DAppVersion=${{ steps.ver.outputs.version }}" "installer\voyager-gc.iss"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Copy-Item "target\release\voyager-gc-host.exe" "dist\voyager-gc-host-win64.exe" -Force
-          Copy-Item "target\release\voyager-gc-client.exe" "dist\voyager-gc-client-win64.exe" -Force
       - uses: actions/upload-artifact@v4
         with:
           name: windows-release
@@ -123,5 +122,6 @@ jobs:
         with:
           tag_name: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.tag || github.ref_name }}
           name: Voyager GC ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.tag || github.ref_name }}
+          prerelease: ${{ contains(github.ref_name, 'beta') || contains(github.ref_name, 'alpha') || contains(github.ref_name, 'rc') || contains(github.event.inputs.tag, 'beta') || contains(github.event.inputs.tag, 'alpha') || contains(github.event.inputs.tag, 'rc') }}
           generate_release_notes: true
           files: dist/*

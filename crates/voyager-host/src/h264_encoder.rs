@@ -40,6 +40,71 @@ fn has_parameter_sets(data: &[u8], codec: VideoCodecFormat) -> bool {
     present & required == required
 }
 
+#[cfg(any(windows, test))]
+fn take_nal<'a>(input: &mut &'a [u8], length_bytes: usize) -> Option<&'a [u8]> {
+    let length = input
+        .get(..length_bytes)?
+        .iter()
+        .fold(0usize, |length, byte| (length << 8) | usize::from(*byte));
+    if length == 0 {
+        return None;
+    }
+    let tail = input.get(length_bytes..)?;
+    let nal = tail.get(..length)?;
+    *input = &tail[length..];
+    Some(nal)
+}
+
+#[cfg(any(windows, test))]
+fn normalize_sample(mut input: &[u8], length_bytes: usize) -> Option<Vec<u8>> {
+    if !(1..=4).contains(&length_bytes) || input.is_empty() {
+        return None;
+    }
+    let mut output = Vec::with_capacity(input.len());
+    while !input.is_empty() {
+        let nal = take_nal(&mut input, length_bytes)?;
+        output.extend_from_slice(&[0, 0, 0, 1]);
+        output.extend_from_slice(nal);
+    }
+    Some(output)
+}
+
+#[cfg(any(windows, test))]
+fn config_record_header(data: &[u8], codec: VideoCodecFormat) -> Option<(Vec<u8>, usize)> {
+    if data.first() != Some(&1) {
+        return None;
+    }
+    let (mut input, groups, length_bytes) = if codec == VideoCodecFormat::HevcAnnexB {
+        (
+            data.get(23..)?,
+            *data.get(22)?,
+            usize::from(*data.get(21)? & 3) + 1,
+        )
+    } else {
+        (data.get(6..)?, 2, usize::from(*data.get(4)? & 3) + 1)
+    };
+    let mut header = Vec::new();
+    for group in 0..groups {
+        let count = if codec == VideoCodecFormat::HevcAnnexB {
+            let fields = input.get(..3)?;
+            let count = u16::from_be_bytes([fields[1], fields[2]]);
+            input = &input[3..];
+            count
+        } else if group == 0 {
+            u16::from(*data.get(5)? & 31)
+        } else {
+            let (&count, remaining) = input.split_first()?;
+            input = remaining;
+            u16::from(count)
+        };
+        for _ in 0..count {
+            header.extend_from_slice(&[0, 0, 0, 1]);
+            header.extend_from_slice(take_nal(&mut input, 2)?);
+        }
+    }
+    has_parameter_sets(&header, codec).then_some((header, length_bytes))
+}
+
 #[cfg(windows)]
 #[derive(Clone, Copy)]
 struct EncoderConfig {
@@ -49,6 +114,7 @@ struct EncoderConfig {
     bitrate_bps: u32,
     codec: VideoCodecFormat,
     full_range: bool,
+    constrain_bursts: bool,
 }
 
 #[cfg(windows)]
@@ -72,8 +138,11 @@ pub struct MfH264Encoder {
     input_credits: u32,
     in_flight: u32,
     frame_duration_100ns: i64,
+    constrain_bursts: bool,
     mft_provides_samples: bool,
     output_buf_size: u32,
+    parameter_sets: Vec<u8>,
+    length_bytes: Option<usize>,
     name: String,
     is_hardware: bool,
     _platform: Option<MfPlatform>,
@@ -89,6 +158,7 @@ impl MfH264Encoder {
         bitrate_bps: u32,
         codec: VideoCodecFormat,
         full_range: bool,
+        constrain_bursts: bool,
     ) -> Result<Self> {
         use anyhow::anyhow;
         use windows::Win32::Media::MediaFoundation::{
@@ -104,6 +174,7 @@ impl MfH264Encoder {
             bitrate_bps,
             codec,
             full_range,
+            constrain_bursts,
         };
 
         unsafe {
@@ -234,6 +305,7 @@ impl MfH264Encoder {
                 bitrate_bps,
                 codec,
                 full_range,
+                constrain_bursts,
             } = config;
             let frame_size = ((u64::from(width)) << 32) | u64::from(height);
             let frame_rate = ((u64::from(fps)) << 32) | 1u64;
@@ -280,7 +352,7 @@ impl MfH264Encoder {
             // 3. Enable low-latency encoding & 1-second GOP via ICodecAPI
             let codec_api = transform.cast::<ICodecAPI>().ok();
             if let Some(api) = codec_api.as_ref() {
-                configure_low_latency_codec_api(api, bitrate_bps, fps);
+                configure_low_latency_codec_api(api, bitrate_bps, fps, constrain_bursts);
             }
 
             let stream_info = transform.GetOutputStreamInfo(0)?;
@@ -305,8 +377,11 @@ impl MfH264Encoder {
                 input_credits: 0,
                 in_flight: 0,
                 frame_duration_100ns: 10_000_000 / i64::from(fps),
+                constrain_bursts,
                 mft_provides_samples,
                 output_buf_size,
+                parameter_sets: Vec::new(),
+                length_bytes: None,
                 name,
                 is_hardware,
                 _platform: None,
@@ -330,15 +405,25 @@ impl MfH264Encoder {
         (self.width, self.height)
     }
 
-    pub fn update_bitrate(&self, bitrate_bps: u32) {
+    pub fn update_bitrate(&self, bitrate_bps: u32) -> bool {
         use windows::core::VARIANT;
         use windows::Win32::Media::MediaFoundation::CODECAPI_AVEncCommonMeanBitRate;
-        if let Some(api) = self.codec_api.as_ref() {
-            let val = VARIANT::from(bitrate_bps);
-            unsafe {
-                let _ = api.SetValue(&CODECAPI_AVEncCommonMeanBitRate, &val);
+        self.codec_api.as_ref().is_some_and(|api| unsafe {
+            if api
+                .SetValue(
+                    &CODECAPI_AVEncCommonMeanBitRate,
+                    &VARIANT::from(bitrate_bps),
+                )
+                .is_err()
+            {
+                return false;
             }
-        }
+            if self.constrain_bursts {
+                let fps = (10_000_000 / self.frame_duration_100ns) as u32;
+                set_cbr_buffer(api, bitrate_bps, fps, true);
+            }
+            true
+        })
     }
 
     pub fn can_submit(&self) -> bool {
@@ -409,7 +494,7 @@ impl MfH264Encoder {
     pub fn poll_output(&mut self, output: &mut Vec<EncodedFrame>) -> Result<()> {
         use windows::Win32::Media::MediaFoundation::*;
         unsafe {
-            if let Some(events) = self.event_gen.as_ref() {
+            if let Some(events) = self.event_gen.clone() {
                 while output.len() < 8 {
                     let event = match events.GetEvent(MF_EVENT_FLAG_NO_WAIT) {
                         Ok(event) => event,
@@ -448,7 +533,7 @@ impl MfH264Encoder {
         }
     }
 
-    unsafe fn read_output(&self) -> Result<Option<EncodedFrame>> {
+    unsafe fn read_output(&mut self) -> Result<Option<EncodedFrame>> {
         use windows::Win32::Media::MediaFoundation::MF_E_TRANSFORM_STREAM_CHANGE;
         match self.drain_one_output_sample() {
             Err(error)
@@ -458,13 +543,15 @@ impl MfH264Encoder {
             {
                 let media_type = self.transform.GetOutputAvailableType(0, 0)?;
                 self.transform.SetOutputType(0, &media_type, 0)?;
+                self.parameter_sets.clear();
+                self.length_bytes = None;
                 self.drain_one_output_sample()
             }
             result => result,
         }
     }
 
-    unsafe fn drain_one_output_sample(&self) -> Result<Option<EncodedFrame>> {
+    unsafe fn drain_one_output_sample(&mut self) -> Result<Option<EncodedFrame>> {
         use windows::Win32::Media::MediaFoundation::{
             MFCreateMemoryBuffer, MFCreateSample, MFSampleExtension_CleanPoint,
             MFT_OUTPUT_DATA_BUFFER, MF_MT_MPEG_SEQUENCE_HEADER,
@@ -518,21 +605,44 @@ impl MfH264Encoder {
         if bytes.is_empty() {
             Ok(None)
         } else {
-            let keyframe = clean_point || is_keyframe(&bytes, self.codec);
-            if keyframe && !has_parameter_sets(&bytes, self.codec) {
+            let starts_with_code =
+                bytes.starts_with(&[0, 0, 1]) || bytes.starts_with(&[0, 0, 0, 1]);
+            if self.parameter_sets.is_empty()
+                && (!starts_with_code || clean_point || is_keyframe(&bytes, self.codec))
+            {
                 if let Ok(media_type) = self.transform.GetOutputCurrentType(0) {
                     if let Ok(size) = media_type.GetBlobSize(&MF_MT_MPEG_SEQUENCE_HEADER) {
                         let mut header = vec![0; size as usize];
                         if media_type
                             .GetBlob(&MF_MT_MPEG_SEQUENCE_HEADER, &mut header, None)
                             .is_ok()
-                            && has_parameter_sets(&header, self.codec)
                         {
-                            header.append(&mut bytes);
-                            bytes = header;
+                            if has_parameter_sets(&header, self.codec) {
+                                self.parameter_sets = header;
+                            } else if let Some((header, length_bytes)) =
+                                config_record_header(&header, self.codec)
+                            {
+                                self.parameter_sets = header;
+                                self.length_bytes = Some(length_bytes);
+                            }
                         }
                     }
                 }
+            }
+            if self.length_bytes.is_some() || !starts_with_code {
+                if let Some(normalized) = normalize_sample(&bytes, self.length_bytes.unwrap_or(4)) {
+                    bytes = normalized;
+                }
+            }
+            let keyframe = clean_point || is_keyframe(&bytes, self.codec);
+            if keyframe
+                && !self.parameter_sets.is_empty()
+                && !has_parameter_sets(&bytes, self.codec)
+            {
+                let mut with_header = Vec::with_capacity(self.parameter_sets.len() + bytes.len());
+                with_header.extend_from_slice(&self.parameter_sets);
+                with_header.extend(bytes);
+                bytes = with_header;
             }
             Ok(Some(EncodedFrame {
                 bytes,
@@ -587,6 +697,7 @@ unsafe fn configure_low_latency_codec_api(
     api: &windows::Win32::Media::MediaFoundation::ICodecAPI,
     bitrate_bps: u32,
     fps: u32,
+    constrain_bursts: bool,
 ) {
     use windows::core::VARIANT;
     use windows::Win32::Media::MediaFoundation::{
@@ -609,14 +720,55 @@ unsafe fn configure_low_latency_codec_api(
 
     let mean_br = VARIANT::from(bitrate_bps);
     let _ = api.SetValue(&CODECAPI_AVEncCommonMeanBitRate, &mean_br);
+    set_cbr_buffer(api, bitrate_bps, fps, constrain_bursts);
 
     let gop = VARIANT::from(fps.max(15));
     let _ = api.SetValue(&CODECAPI_AVEncMPVGOPSize, &gop);
 }
 
+#[cfg(windows)]
+unsafe fn set_cbr_buffer(
+    api: &windows::Win32::Media::MediaFoundation::ICodecAPI,
+    bitrate_bps: u32,
+    fps: u32,
+    constrain_bursts: bool,
+) {
+    use windows::core::VARIANT;
+    use windows::Win32::Media::MediaFoundation::CODECAPI_AVEncCommonBufferSize;
+    let bytes = if constrain_bursts {
+        // Prefer a two-frame VBV on auto-bitrate remote sessions. A driver can decline this.
+        bitrate_bps.div_ceil(fps * 4)
+    } else {
+        bitrate_bps / 48
+    };
+    if let Err(error) = api.SetValue(
+        &CODECAPI_AVEncCommonBufferSize,
+        &VARIANT::from(bytes.max(8_192)),
+    ) {
+        tracing::debug!("Encoder declined configured CBR buffer: {error}");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn converts_length_prefixed_h264_and_its_configuration_record() {
+        let avcc = [
+            1, 66, 0, 30, 0xff, 0xe1, 0, 2, 0x67, 0x42, 1, 0, 2, 0x68, 0xce,
+        ];
+        let (header, prefix_size) =
+            config_record_header(&avcc, VideoCodecFormat::H264AnnexB).unwrap();
+        assert!(has_parameter_sets(&header, VideoCodecFormat::H264AnnexB));
+        let sample = normalize_sample(
+            &[0, 0, 0, 2, 0x65, 0xaa, 0, 0, 0, 2, 0x41, 0xbb],
+            prefix_size,
+        )
+        .unwrap();
+        assert!(is_keyframe(&sample, VideoCodecFormat::H264AnnexB));
+        assert!(normalize_sample(&[0, 0, 0, 9, 0x65], prefix_size).is_none());
+    }
 
     #[test]
     fn detects_h264_annex_b_start_codes_and_idr_keyframes() {
@@ -648,9 +800,16 @@ mod tests {
     #[test]
     fn encodes_nv12_frames_into_real_h264_annex_b_bitstream() {
         use std::time::{Duration, Instant};
-        let mut enc =
-            MfH264Encoder::new(640, 360, 60, 3_000_000, VideoCodecFormat::H264AnnexB, false)
-                .expect("init H.264 MFT");
+        let mut enc = MfH264Encoder::new(
+            640,
+            360,
+            60,
+            3_000_000,
+            VideoCodecFormat::H264AnnexB,
+            false,
+            true,
+        )
+        .expect("init H.264 MFT");
         eprintln!(
             "Testing {} (hardware={}) at 640x360@60",
             enc.encoder_name(),

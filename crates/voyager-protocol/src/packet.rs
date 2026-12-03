@@ -110,6 +110,7 @@ pub enum Packet {
     TelemetryFeedback(NetworkTelemetry),
     AbrUpdate(AbrDecision),
     StartStream {
+        stream_id: u64,
         width: u16,
         height: u16,
         fps: u16,
@@ -118,6 +119,7 @@ pub enum Packet {
         manual_bitrate_kbps: Option<u32>,
         full_range: bool,
         hdr: bool,
+        audio_channels: Option<u8>,
     },
     StopStream,
     VideoShard(VideoChunkPacket),
@@ -134,6 +136,7 @@ pub enum Packet {
     },
     RequestKeyframe,
     PhoneStream {
+        stream_id: u64,
         width: u16,
         height: u16,
         fps: u16,
@@ -141,6 +144,7 @@ pub enum Packet {
         manual_bitrate_kbps: Option<u32>,
         full_range: bool,
         hdr: bool,
+        audio_channels: Option<u8>,
     },
     RequestArtwork,
     Artwork {
@@ -164,15 +168,20 @@ pub enum Packet {
         low_freq: u8,
         high_freq: u8,
     },
+    LibraryPage(crate::library::LibraryPage),
 }
 
 pub fn encode_packet(packet: &Packet) -> Result<Vec<u8>, WireError> {
-    let body = bincode::serialize(packet)?;
-    let mut out = Vec::with_capacity(6 + body.len());
+    let mut out = Vec::new();
+    encode_packet_into(packet, &mut out)?;
+    Ok(out)
+}
+
+pub fn encode_packet_into(packet: &Packet, out: &mut Vec<u8>) -> Result<(), WireError> {
     out.extend_from_slice(&PROTOCOL_MAGIC);
     out.extend_from_slice(&PROTOCOL_VERSION.to_le_bytes());
-    out.extend_from_slice(&body);
-    Ok(out)
+    bincode::serialize_into(out, packet)?;
+    Ok(())
 }
 
 pub fn decode_packet(bytes: &[u8]) -> Result<Packet, WireError> {
@@ -219,6 +228,7 @@ mod tests {
     fn round_trips_extended_stream_requests() {
         for request in [
             Packet::StartStream {
+                stream_id: 1,
                 width: 1920,
                 height: 1080,
                 fps: 240,
@@ -227,8 +237,10 @@ mod tests {
                 manual_bitrate_kbps: Some(100_000),
                 full_range: true,
                 hdr: true,
+                audio_channels: Some(6),
             },
             Packet::PhoneStream {
+                stream_id: 1,
                 width: 2400,
                 height: 1080,
                 fps: 15,
@@ -236,6 +248,7 @@ mod tests {
                 manual_bitrate_kbps: None,
                 full_range: false,
                 hdr: false,
+                audio_channels: None,
             },
         ] {
             assert_eq!(

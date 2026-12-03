@@ -28,7 +28,7 @@ voyager-transport = { path = "../voyager-transport" }
 [target.'cfg(windows)'.dependencies]
 vigem-client.workspace = true
 windows.workspace = true
-windows-sys.workspace = true
+windows-sys = { workspace = true, features = ["Win32_UI_Controls_Dialogs"] }
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"

@@ -7,17 +7,17 @@
   <link rel="icon" type="image/png" href="/favicon.png" />
   <style>
     :root {
-      --bg: #151619;
-      --sidebar: #1B1C20;
-      --surface: #23252B;
-      --surface-hover: #2C2F37;
-      --border: #2F333D;
-      --border-strong: #464C5A;
+      --bg: #0D1421;
+      --sidebar: #101A2A;
+      --surface: #162237;
+      --surface-hover: #22324A;
+      --border: #26374F;
+      --border-strong: #425977;
       --ink: #F5F6F8;
-      --muted: #A3A8B5;
+      --muted: #A6B7CC;
       --play: #2563EB;
       --play-hover: #3B82F6;
-      --accent: #38BDF8;
+      --accent: #77B9FF;
       --danger: #DC2626;
       --danger-soft: rgba(220, 38, 38, 0.16);
       --danger-ink: #FCA5A5;
@@ -40,7 +40,7 @@
 
     button, a[href], select, label[for], input[type="checkbox"] { cursor: pointer; }
     button:disabled { cursor: not-allowed; opacity: 0.55; }
-    :focus-visible { outline: 2px solid #FFFFFF; outline-offset: 2px; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
     .app-shell {
       display: flex;
@@ -49,12 +49,12 @@
       overflow: hidden;
     }
 
-    /* Xbox-style left sidebar (fixed height, never scrolls away with main content) */
+    /* The sidebar remains visible while the main pane scrolls. */
     .sidebar {
       width: 236px;
       flex-shrink: 0;
       background: var(--sidebar);
-      border-right: 1px solid #262931;
+      border-right: 1px solid #1E2B40;
       display: flex;
       flex-direction: column;
       justify-content: space-between;
@@ -149,7 +149,7 @@
     .sidebar.collapsed .nav-btn { justify-content: center; padding: 0; }
     .nav-btn:hover { background: var(--surface-hover); color: #FFFFFF; }
     .nav-btn[aria-current="page"] {
-      background: #2C2F37;
+      background: #22324A;
       color: #FFFFFF;
       font-weight: 600;
     }
@@ -227,8 +227,13 @@
       overflow: hidden;
       pointer-events: none;
       z-index: 0;
-      background: linear-gradient(125deg, #1B2938 0%, #172729 50%, #1A1B22 100%);
+      background: #101B2D var(--season-photo, url("/season/orbit.png")) center 37% / cover no-repeat;
     }
+    :root[data-season="winter"] { --season-tint: #A4DCFF; }
+    :root[data-season="christmas"] { --season-tint: #A7E4BB; }
+    :root[data-season="halloween"] { --season-tint: #FFAD76; }
+    :root[data-season="ramadan"] { --season-tint: #FFD28A; }
+    :root[data-season="valentine"] { --season-tint: #FFA6C8; }
     @keyframes viewEnter {
       from { opacity: 0; transform: translateY(10px); }
       to { opacity: 1; transform: translateY(0); }
@@ -247,7 +252,9 @@
     }
 
     .hero-backdrop img {
-      width: 100%;
+      width: 58%;
+      margin-left: auto;
+      mask-image: linear-gradient(to right, transparent, black 43%);
       height: 100%;
       object-fit: cover;
       opacity: 0.72;
@@ -259,8 +266,8 @@
       position: absolute;
       inset: 0;
       background:
-        linear-gradient(180deg, rgba(21, 22, 25, 0.25) 0%, rgba(21, 22, 25, 0.72) 62%, #151619 100%),
-        linear-gradient(90deg, rgba(21, 22, 25, 0.72) 0%, transparent 55%);
+        linear-gradient(180deg, rgba(13, 20, 33, 0.2), rgba(13, 20, 33, 0.64) 55%, var(--bg)),
+        linear-gradient(90deg, rgba(13, 20, 33, 0.74), transparent 62%);
     }
 
     .topbar {
@@ -558,7 +565,7 @@
     .chip-filter[aria-pressed="true"] {
       background: #F5F6F8;
       border-color: #F5F6F8;
-      color: #151619;
+      color: #0D1421;
     }
 
     .select-box {
@@ -566,7 +573,7 @@
       padding: 0 12px;
       border-radius: 8px;
       border: 1px solid #3C414E;
-      background: rgba(35, 37, 43, 0.92);
+      background: rgba(22, 34, 55, 0.92);
       color: #FFFFFF;
       font: inherit;
       font-size: 12px;
@@ -574,13 +581,50 @@
     }
 
     /* Quick action cards & detail panels */
+    .host-icon { display: block; flex: none; }
+    .card.session-card {
+      margin-bottom: 24px;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      gap: 16px 24px;
+      align-items: center;
+      background: linear-gradient(120deg, rgba(20, 33, 52, 0.98), rgba(25, 46, 72, 0.96));
+      box-shadow: inset 0 1px rgba(198, 221, 255, 0.06), 0 12px 28px rgba(4, 10, 20, 0.24);
+    }
+    .session-title { display: flex; align-items: center; gap: 12px; min-width: 0; }
+    .session-title > div { min-width: 0; }
+    .session-title h2 { margin: 0; font-size: 16px; }
+    .session-title p { margin: 3px 0 0; color: var(--muted); overflow-wrap: anywhere; }
+    .session-icon {
+      display: grid;
+      place-items: center;
+      width: 42px;
+      height: 42px;
+      flex: none;
+      border-radius: 11px;
+      background: rgba(119, 185, 255, 0.12);
+      color: var(--season-tint, var(--accent));
+    }
+    .session-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+    .session-actions [hidden], .session-metrics[hidden] { display: none; }
+    .session-metrics {
+      grid-column: 1 / -1;
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(106px, 1fr));
+      gap: 8px;
+      margin: 0;
+    }
+    .session-metrics div { min-width: 0; padding: 8px 10px; border-radius: 8px; background: rgba(6, 15, 28, 0.42); }
+    .session-metrics dt { color: var(--muted); font-size: 11px; }
+    .session-metrics dd { margin: 3px 0 0; font: 600 14px var(--font-mono); font-variant-numeric: tabular-nums; }
+
     .panel-grid {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
       gap: 14px;
     }
     .card {
-      background: rgba(35, 37, 43, 0.92);
+      background: rgba(22, 34, 55, 0.92);
       border: 1px solid var(--border);
       border-radius: 10px;
       padding: 18px;
@@ -641,7 +685,7 @@
       padding: 0 12px;
       border-radius: 8px;
       border: 1px solid #3C414E;
-      background: #151619;
+      background: #0D1421;
       color: #FFFFFF;
       font: inherit;
     }
@@ -690,12 +734,48 @@
     .modal-card {
       width: 100%;
       max-width: 480px;
-      background: #23252B;
+      background: #162237;
       border: 1px solid #3E4452;
       border-radius: 12px;
       padding: 20px;
       animation: modalIn 180ms cubic-bezier(0.16, 1, 0.3, 1);
     }
+
+    .modal-card:has(.add-game-form) {
+      max-width: 510px;
+      max-height: calc(100dvh - 32px);
+      overflow-y: auto;
+      padding: clamp(18px, 5vw, 30px);
+      border-color: var(--border-strong);
+      border-radius: 20px;
+      background: radial-gradient(ellipse at top left, #203B58, transparent 72%), #111D2F;
+      box-shadow: 0 24px 72px rgba(0, 0, 0, 0.46);
+    }
+    .add-game-head { display: flex; gap: 14px; align-items: center; margin-bottom: 22px; }
+    .add-game-head h2 { margin: 0; font-size: clamp(20px, 5vw, 26px); letter-spacing: -0.035em; }
+    .add-game-head .btn-icon { margin-left: auto; min-width: 38px; min-height: 38px; }
+    .add-game-form { display: grid; gap: 16px; }
+    .add-game-form .field { margin: 0; }
+    .add-exe-picker {
+      width: 100%;
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr) auto;
+      gap: 12px;
+      align-items: center;
+      padding: 12px;
+      border-radius: 12px;
+      text-align: left;
+    }
+    .add-exe-picker strong, .add-exe-picker small { display: block; }
+    .add-exe-picker strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .add-exe-picker small { color: var(--muted); margin-top: 3px; }
+    .add-exe-picker .host-icon:last-child { color: var(--accent); }
+    .add-exe-manual { color: var(--muted); font-size: 12px; }
+    .add-exe-manual summary { width: fit-content; cursor: pointer; padding: 3px 0; }
+    .add-exe-manual .field { margin-top: 9px; }
+    .add-game-error { margin: 0; color: var(--danger-ink); overflow-wrap: anywhere; }
+    .add-game-actions { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; padding-top: 14px; border-top: 1px solid var(--border); }
+    .add-game-actions .btn-play { min-width: 118px; }
 
     .toast {
       position: fixed;
@@ -705,7 +785,7 @@
       display: none;
       padding: 12px 16px;
       border-radius: 8px;
-      background: #23252B;
+      background: #162237;
       border: 1px solid var(--accent);
       color: #FFFFFF;
       font-size: 13px;
@@ -729,7 +809,9 @@
       .topbar-left { flex: 1 1 100%; }
       .topbar-right { width: 100%; justify-content: space-between; }
       .content { padding: 10px 14px 86px; }
-      .home-spacer { padding-top: 96px; }
+      .home-spacer { padding-top: 86px; }
+      .card.session-card { grid-template-columns: minmax(0, 1fr); margin-bottom: 18px; }
+      .section-head { flex-wrap: wrap; gap: 8px; }
       .cover-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
       .mobile-nav {
         display: grid;
@@ -737,7 +819,7 @@
         position: fixed;
         inset: auto 0 0 0;
         z-index: 40;
-        background: #1B1C20;
+        background: #101A2A;
         border-top: 1px solid #2A2D35;
         padding: 6px 6px calc(6px + env(safe-area-inset-bottom));
       }
@@ -757,7 +839,7 @@
         font-weight: 600;
       }
       .mobile-nav button[aria-current="page"] {
-        background: #2C2F37;
+        background: #22324A;
         color: #FFFFFF;
       }
       .toast { bottom: 78px; right: 12px; left: 12px; }
@@ -769,13 +851,21 @@
   </style>
 </head>
 <body>
+  <svg width="0" height="0" aria-hidden="true" style="position:absolute">
+    <symbol id="icon-home" viewBox="0 0 24 24"><path d="M3.5 10.5 12 3.5l8.5 7v9a1 1 0 0 1-1 1H15v-6H9v6H4.5a1 1 0 0 1-1-1Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="icon-library" viewBox="0 0 24 24"><path d="M4 3.5h5a.5.5 0 0 1 .5.5v16a.5.5 0 0 1-.5.5H4a.5.5 0 0 1-.5-.5V4a.5.5 0 0 1 .5-.5ZM12.5 5 17 4l3.5 15.5-4.5 1ZM6.5 7v2" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="icon-pairing" viewBox="0 0 24 24"><path d="M3 3h6v6H3ZM15 3h6v6h-6ZM3 15h6v6H3ZM15 13h3v3h-3Zm4 5h2v3h-2Zm-5 3h2" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="icon-settings" viewBox="0 0 24 24"><path d="M3.5 6H8m4 0h8.5M3.5 12H13m4 0h3.5M3.5 18H7m4 0h9.5M12 6a2 2 0 1 1-4 0 2 2 0 1 1 4 0Zm5 6a2 2 0 1 1-4 0 2 2 0 1 1 4 0Zm-6 6a2 2 0 1 1-4 0 2 2 0 1 1 4 0Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="icon-logs" viewBox="0 0 24 24"><path d="M3 12h4l2.5-6 4 12 2.5-6h5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="icon-pc" viewBox="0 0 24 24"><path d="M5 4.5h14A1.5 1.5 0 0 1 20.5 6v8.5A1.5 1.5 0 0 1 19 16H5a1.5 1.5 0 0 1-1.5-1.5V6A1.5 1.5 0 0 1 5 4.5ZM12 16v4m-4 0h8" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  </svg>
   <div class="app-shell">
     <aside id="sidebar" class="sidebar" aria-label="Primary navigation">
       <div>
         <div class="sb-top">
           <button type="button" class="status-chip" onclick="openQrModal()" aria-label="PC Host profile and status">
             <span class="pc-avatar">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2" stroke="currentColor" stroke-width="1.9"/><path d="M8 20h8M12 16v4" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>
+              <svg class="host-icon" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-pc"/></svg>
               <span id="sbDot" class="dot"></span>
             </span>
             <span class="pc-meta sb-hide">
@@ -790,23 +880,23 @@
 
         <nav class="nav-list">
           <button type="button" class="nav-btn" data-nav="home" aria-label="Home" onclick="navigate('home')">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 10.5L12 4l8 6.5V20a1 1 0 0 1-1 1h-5v-6h-4v6H5a1 1 0 0 1-1-1v-9.5Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
+            <svg class="host-icon" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-home"/></svg>
             <span class="sb-hide">Home</span>
           </button>
           <button type="button" class="nav-btn" data-nav="library" aria-label="Library" onclick="navigate('library')">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 5h4v14H4V5Zm6 0h4v14h-4V5Zm6.2 1.2L20 5l-2.2 14-3.8-.9 2.2-11.9Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
+            <svg class="host-icon" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-library"/></svg>
             <span class="sb-hide">Library</span>
           </button>
           <button type="button" class="nav-btn" data-nav="pairing" aria-label="Pair Device" onclick="navigate('pairing')">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1" stroke="currentColor" stroke-width="1.8"/><rect x="14" y="3" width="7" height="7" rx="1" stroke="currentColor" stroke-width="1.8"/><rect x="3" y="14" width="7" height="7" rx="1" stroke="currentColor" stroke-width="1.8"/><path d="M14 14h3v3h-3v-3Zm4 4h3v3h-3v-3Z" stroke="currentColor" stroke-width="1.8"/></svg>
+            <svg class="host-icon" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-pairing"/></svg>
             <span class="sb-hide">Pair Device</span>
           </button>
           <button type="button" class="nav-btn" data-nav="settings" aria-label="Settings" onclick="navigate('settings')">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="3" stroke="currentColor" stroke-width="1.8"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3h.1a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8v.1a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z" stroke="currentColor" stroke-width="1.5"/></svg>
+            <svg class="host-icon" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-settings"/></svg>
             <span class="sb-hide">Settings</span>
           </button>
           <button type="button" class="nav-btn" data-nav="logs" aria-label="Activity" onclick="navigate('logs')">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M5 7h14M5 12h14M5 17h9" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+            <svg class="host-icon" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-logs"/></svg>
             <span class="sb-hide">Activity</span>
           </button>
         </nav>
@@ -848,19 +938,45 @@
   </div>
 
   <nav class="mobile-nav" aria-label="Mobile navigation">
-    <button type="button" data-mnav="home" onclick="navigate('home')">Home</button>
-    <button type="button" data-mnav="library" onclick="navigate('library')">Library</button>
-    <button type="button" data-mnav="pairing" onclick="navigate('pairing')">Pair</button>
-    <button type="button" data-mnav="settings" onclick="navigate('settings')">Settings</button>
-    <button type="button" data-mnav="logs" onclick="navigate('logs')">Logs</button>
+    <button type="button" data-mnav="home" onclick="navigate('home')"><svg class="host-icon" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-home"/></svg><span>Home</span></button>
+    <button type="button" data-mnav="library" onclick="navigate('library')"><svg class="host-icon" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-library"/></svg><span>Library</span></button>
+    <button type="button" data-mnav="pairing" onclick="navigate('pairing')"><svg class="host-icon" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-pairing"/></svg><span>Pair</span></button>
+    <button type="button" data-mnav="settings" onclick="navigate('settings')"><svg class="host-icon" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-settings"/></svg><span>Settings</span></button>
+    <button type="button" data-mnav="logs" onclick="navigate('logs')"><svg class="host-icon" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-logs"/></svg><span>Logs</span></button>
   </nav>
 
   <div id="modalBackdrop" class="modal-backdrop" role="dialog" aria-modal="true"></div>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <script>
+    const ramadanCalendar = new Intl.DateTimeFormat('en-u-ca-islamic-umalqura-nu-latn', { month: 'numeric' });
+
+    function seasonFor(date) {
+      const month = date.getMonth() + 1;
+      const day = date.getDate();
+      if (ramadanCalendar.resolvedOptions().calendar === 'islamic-umalqura' &&
+          ramadanCalendar.formatToParts(date).some(part => part.type === 'month' && part.value === '9')) return 'ramadan';
+      if (month === 12 && day >= 18 && day <= 26) return 'christmas';
+      if (month === 10 && day >= 24) return 'halloween';
+      if (month === 2 && day >= 10 && day <= 14) return 'valentine';
+      if (month === 12 || month <= 2) return 'winter';
+      return 'orbit';
+    }
+
+    function updateSeason() {
+      const root = document.documentElement;
+      const season = seasonFor(new Date());
+      if (root.dataset.season === season) return;
+      root.dataset.season = season;
+      root.style.setProperty('--season-photo', 'url("/season/' + season + '.png")');
+    }
+
+    updateSeason();
+    setInterval(updateSeason, 60_000);
+    document.addEventListener('visibilitychange', updateSeason);
+
     const VOYAGER_THEMES = [
-      { id: 'blue', label: 'Voyager Blue', play: '#2563EB', hover: '#3B82F6', accent: '#38BDF8' },
+      { id: 'blue', label: 'Voyager Blue', play: '#2563EB', hover: '#3B82F6', accent: '#77B9FF' },
       { id: 'emerald', label: 'Emerald', play: '#0E7C5A', hover: '#12946C', accent: '#34D399' },
       { id: 'violet', label: 'Cosmic Violet', play: '#7C3AED', hover: '#8B5CF6', accent: '#A78BFA' },
       { id: 'cyan', label: 'Cyber Cyan', play: '#0891B2', hover: '#06B6D4', accent: '#22D3EE' },
@@ -884,6 +1000,9 @@
     }
     const HOST_I18N = {
       en: {
+        addGameTitle: 'Add a game', gameTitle: 'Game title', browsePc: 'Browse this PC', addCancel: 'Cancel', addClose: 'Close', saveGame: 'Save game',
+        pickExe: 'Choose an .exe file', enterExe: 'Enter path manually', exePath: 'Executable path',
+        sessionTitle: 'Stream session', sessionReady: 'Waiting for a client', sessionOffline: 'Host offline', captureFps: 'Capture', encodeFps: 'Encode', sendFps: 'Send', sessionBitrate: 'Bitrate',
         navHome: 'Home', navLibrary: 'Library', navPairing: 'Pair Device', navSettings: 'Settings', navActivity: 'Activity',
         recents: 'Recents', collapse: 'Collapse', searchPh: 'Search for games...',
         jumpBackIn: 'Jump back in', rescanSteam: 'Rescan Steam', seeAll: 'See all',
@@ -912,6 +1031,9 @@
         saveBtn: 'Save Settings', restoreBtn: 'Restore Monitors'
       },
       id: {
+        addGameTitle: 'Tambah game', gameTitle: 'Judul game', browsePc: 'Cari file di PC ini', addCancel: 'Batal', addClose: 'Tutup', saveGame: 'Simpan game',
+        pickExe: 'Pilih file .exe', enterExe: 'Masukkan path manual', exePath: 'Path file .exe',
+        sessionTitle: 'Sesi streaming', sessionReady: 'Menunggu perangkat', sessionOffline: 'Host offline', captureFps: 'Capture', encodeFps: 'Encode', sendFps: 'Kirim', sessionBitrate: 'Bitrate',
         navHome: 'Beranda', navLibrary: 'Koleksi', navPairing: 'Hubungkan HP', navSettings: 'Pengaturan', navActivity: 'Aktivitas',
         recents: 'Terbaru', collapse: 'Perkecil', searchPh: 'Cari game...',
         jumpBackIn: 'Lanjutkan main', rescanSteam: 'Scan Ulang Steam', seeAll: 'Lihat semua',
@@ -940,6 +1062,9 @@
         saveBtn: 'Simpan Pengaturan', restoreBtn: 'Pulihkan Monitor'
       },
       ms: {
+        addGameTitle: 'Tambah permainan', gameTitle: 'Tajuk permainan', browsePc: 'Layari fail pada PC ini', addCancel: 'Batal', addClose: 'Tutup', saveGame: 'Simpan permainan',
+        pickExe: 'Pilih fail .exe', enterExe: 'Masukkan laluan secara manual', exePath: 'Laluan fail .exe',
+        sessionTitle: 'Sesi strim', sessionReady: 'Menunggu peranti', sessionOffline: 'Hos luar talian', captureFps: 'Tangkap', encodeFps: 'Kod', sendFps: 'Hantar', sessionBitrate: 'Kadar bit',
         navHome: 'Utama', navLibrary: 'Pustaka', navPairing: 'Paut Peranti', navSettings: 'Tetapan', navActivity: 'Aktiviti',
         recents: 'Terkini', collapse: 'Kecilkan', searchPh: 'Cari permainan...',
         jumpBackIn: 'Sambung main', rescanSteam: 'Imbas Semula Steam', seeAll: 'Lihat semua',
@@ -968,6 +1093,9 @@
         saveBtn: 'Simpan Tetapan', restoreBtn: 'Pulih Monitor'
       },
       ja: {
+        addGameTitle: 'ゲームを追加', gameTitle: 'ゲーム名', browsePc: 'この PC のファイルを参照', addCancel: 'キャンセル', addClose: '閉じる', saveGame: 'ゲームを保存',
+        pickExe: '.exe ファイルを選択', enterExe: 'パスを手入力', exePath: '実行ファイルのパス',
+        sessionTitle: '配信セッション', sessionReady: '接続待機中', sessionOffline: 'ホストがオフライン', captureFps: 'キャプチャ', encodeFps: 'エンコード', sendFps: '送信', sessionBitrate: 'ビットレート',
         navHome: 'ホーム', navLibrary: 'ライブラリ', navPairing: 'ペアリング', navSettings: '設定', navActivity: 'ログ',
         recents: '履歴', collapse: '折りたたむ', searchPh: 'ゲームを検索...',
         jumpBackIn: '最近プレイしたゲーム', rescanSteam: 'Steam再スキャン', seeAll: 'すべて表示',
@@ -1005,10 +1133,14 @@
       const mapNav = { home: d.navHome, library: d.navLibrary, pairing: d.navPairing, settings: d.navSettings, logs: d.navActivity };
       document.querySelectorAll('[data-nav]').forEach(btn => {
         const span = btn.querySelector('.sb-hide');
-        if (span && mapNav[btn.dataset.nav]) span.textContent = mapNav[btn.dataset.nav];
+        const label = mapNav[btn.dataset.nav];
+        if (span && label) {
+          span.textContent = label;
+          btn.setAttribute('aria-label', label);
+        }
       });
       document.querySelectorAll('[data-mnav]').forEach(btn => {
-        if (mapNav[btn.dataset.mnav]) btn.textContent = mapNav[btn.dataset.mnav];
+        btn.querySelector("span").textContent = mapNav[btn.dataset.mnav];
       });
       const recLbl = document.querySelector('.sb-label span');
       if (recLbl) recLbl.textContent = d.recents;
@@ -1099,28 +1231,23 @@
 
     function updateHeroBanner(game) {
       const img = document.getElementById('heroImg');
-      if (!img) return;
-      if (!game) {
-        img.style.opacity = '0';
-        return;
-      }
-      const primary = steamHeroUrl(game);
-      const fallback = steamHeaderUrl(game);
+      const primary = game && (steamHeroUrl(game) || coverCandidates(game)[0]);
       if (!primary) {
         img.style.opacity = '0';
+        img.removeAttribute('src');
+        delete img.dataset.src;
+        img.onload = img.onerror = null;
         return;
       }
       if (img.dataset.src === primary) return;
+      img.style.opacity = '0';
       img.dataset.src = primary;
-      img.onerror = () => {
-        if (fallback && img.src !== fallback) {
-          img.onerror = () => { img.style.opacity = '0'; };
-          img.src = fallback;
-        } else {
-          img.style.opacity = '0';
-        }
-      };
       img.onload = () => { img.style.opacity = '0.72'; };
+      img.onerror = () => {
+        const fallback = steamHeaderUrl(game);
+        img.onerror = null;
+        if (fallback && fallback !== primary) img.src = fallback;
+      };
       img.src = primary;
     }
 
@@ -1188,12 +1315,14 @@
         }
         renderShellStatus();
         renderRecents();
-        if (!silent) renderView();
+        if (!silent || (state.page === 'home' && !document.getElementById('homeSession'))) renderView();
+        else refreshHomeSession();
       } catch (err) {
         state.loadState = 'error';
         state.errorMsg = err.message || 'Host API unreachable';
         renderShellStatus();
         if (!silent) renderView();
+        else refreshHomeSession();
       }
     }
 
@@ -1223,7 +1352,7 @@
       const items = state.recents.map(id => state.games.find(g => g.id === id)).filter(Boolean).slice(0, 4);
       const list = items.length ? items : state.games.slice(0, 3);
       if (!list.length) {
-        container.innerHTML = '<div style="padding:0 8px;font-size:12px;color:#A3A8B5;">No games scanned yet.</div>';
+        container.innerHTML = '<div style="padding:0 8px;font-size:12px;color:#A6B7CC;">No games scanned yet.</div>';
         return;
       }
       container.innerHTML = '';
@@ -1298,11 +1427,43 @@
       const badges = document.createElement('div');
       badges.className = 'cover-badges';
       badges.innerHTML = `
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="10" fill="#FFFFFF"/><path d="M8 12.5l2.5 2.5L16.5 9" stroke="#151619" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
         <span class="badge-pad">${esc(g.source)}</span>
       `;
       btn.appendChild(badges);
       return btn;
+    }
+
+    function refreshHomeSession() {
+      const card = document.getElementById('homeSession');
+      if (!card) return;
+      const d = tHost();
+      const status = state.loadState === 'ready' ? state.status : null;
+      const session = status?.stream_active ? status.session : null;
+      const active = !!session;
+      const text = session
+        ? [session.active_game_title || 'Desktop', session.connected_client].filter(Boolean).join(' · ')
+        : status
+          ? [d.sessionReady, status.lan_ip && status.udp_port && (status.lan_ip + ':' + status.udp_port), status.encoder]
+              .filter(Boolean).join(' · ')
+          : d.sessionOffline;
+      card.querySelector('.session-title p').textContent = text;
+      card.querySelector('[data-session-pair]').hidden = active;
+      card.querySelector('[data-session-stop]').hidden = !active;
+      const metrics = card.querySelector('.session-metrics');
+      metrics.hidden = !active;
+      if (!session) return;
+      const values = {
+        capture: session.video_capture_fps,
+        encode: session.video_encoded_fps,
+        send: session.video_send_fps,
+        bitrate: session.video_wire_kbps ?? session.bitrate_kbps,
+        rtt: session.rtt_ms,
+      };
+      for (const [key, value] of Object.entries(values)) {
+        const unit = key === 'rtt' ? ' ms' : key === 'bitrate' ? ' kbps' : ' FPS';
+        metrics.querySelector('[data-metric="' + key + '"]').textContent =
+          Number.isFinite(value) ? Math.round(value).toLocaleString() + unit : 'N/A';
+      }
     }
 
     function renderHome(root) {
@@ -1315,11 +1476,35 @@
       const wrap = document.createElement('div');
       wrap.className = 'home-spacer';
 
+      const sessionCard = document.createElement('section');
+      sessionCard.id = 'homeSession';
+      sessionCard.className = 'card session-card';
+      sessionCard.innerHTML = `
+        <div class="session-title">
+          <span class="session-icon"><svg class="host-icon" width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-logs"/></svg></span>
+          <div><h2>${d.sessionTitle}</h2><p></p></div>
+        </div>
+        <div class="session-actions">
+          <button type="button" class="btn-play" data-session-pair onclick="navigate('pairing')">${d.openQr}</button>
+          <button type="button" class="btn-danger" data-session-stop onclick="stopActiveStream()" hidden>${d.stopStream}</button>
+          <button type="button" class="btn-ghost" onclick="restoreDisplays()">${d.restoreBtn}</button>
+        </div>
+        <dl class="session-metrics" hidden>
+          <div><dt>${d.captureFps}</dt><dd data-metric="capture"></dd></div>
+          <div><dt>${d.encodeFps}</dt><dd data-metric="encode"></dd></div>
+          <div><dt>${d.sendFps}</dt><dd data-metric="send"></dd></div>
+          <div><dt>${d.sessionBitrate}</dt><dd data-metric="bitrate"></dd></div>
+          <div><dt>RTT</dt><dd data-metric="rtt"></dd></div>
+        </dl>
+      `;
+      wrap.appendChild(sessionCard);
+
       const head = document.createElement('div');
       head.className = 'section-head';
       head.innerHTML = `
         <h1 class="section-title">${d.jumpBackIn}</h1>
-        <div style="display:flex;gap:8px;">
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button type="button" class="btn-play" onclick="openAddGameModal()">${d.addGame}</button>
           <button type="button" class="btn-ghost" onclick="rescanGames()">${d.rescanSteam}</button>
           <button type="button" class="btn-ghost" onclick="navigate('library')">${d.seeAll} (${state.games.length})</button>
         </div>
@@ -1331,9 +1516,8 @@
         empty.className = 'card';
         empty.innerHTML = `
           <h2 style="margin:0 0 6px;font-size:16px;">${d.noGamesFound}</h2>
-          <p style="margin:0 0 14px;color:#A3A8B5;">${d.noGamesBody}</p>
+          <p style="margin:0 0 14px;color:#A6B7CC;">${d.noGamesBody}</p>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            <button type="button" class="btn-play" onclick="openAddGameModal()">${d.addGame}</button>
             <button type="button" class="btn-ghost" onclick="rescanGames()">${d.rescanSteam}</button>
           </div>
         `;
@@ -1355,18 +1539,8 @@
       panels.className = 'panel-grid';
       panels.innerHTML = `
         <div class="card">
-          <div style="font-weight:700;margin-bottom:4px;">${d.liveStreamStatus}</div>
-          <div style="font-size:12px;color:#A3A8B5;margin-bottom:14px;">
-            ${s && s.stream_active ? `Streaming ${esc(s.session.active_game_title || 'Desktop')} to ${esc(s.session.connected_client || 'Client')} (${s.session.bitrate_kbps} kbps, ${Math.round(s.session.rtt_ms)} ms)` : `Ready on ${esc(s?.lan_ip || '127.0.0.1')}:${s?.udp_port || 48900} · ${esc(s?.encoder || 'Detecting encoder')}`}
-          </div>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            ${s && s.stream_active ? `<button type="button" class="btn-danger" onclick="stopActiveStream()">${d.stopStream}</button>` : `<button type="button" class="btn-ghost" onclick="navigate('pairing')">${d.openQr}</button>`}
-            <button type="button" class="btn-ghost" onclick="restoreDisplays()">${d.restoreBtn}</button>
-          </div>
-        </div>
-        <div class="card">
           <div style="font-weight:700;margin-bottom:4px;">${d.driversNet}</div>
-          <div style="font-size:12px;color:#A3A8B5;margin-bottom:12px;">${esc(s?.wan_summary || 'Checking network...')}</div>
+          <div style="font-size:12px;color:#A6B7CC;margin-bottom:12px;">${esc(s?.wan_summary || 'Checking network...')}</div>
           <div class="cap-pills">
             <span class="cap-pill">ViGEmBus: ${s?.drivers?.vigem_bus_installed ? 'Installed' : 'Missing'}</span>
             <span class="cap-pill">SudoVDA: ${s?.drivers?.sudo_vda_installed ? 'Installed' : 'Optional'}</span>
@@ -1376,6 +1550,7 @@
       `;
       wrap.appendChild(panels);
       root.appendChild(wrap);
+      refreshHomeSession();
     }
 
     function renderLibrary(root) {
@@ -1403,11 +1578,12 @@
           <div class="filter-pills" role="group" aria-label="Filter by source">
             ${['All', 'Steam', 'Epic', 'Ea', 'Manual'].map(src => `<button type="button" class="chip-filter" aria-pressed="${state.sourceFilter === src}" onclick="setSourceFilter('${src}')">${src === 'Ea' ? 'EA' : src}</button>`).join('')}
           </div>
-          <div style="display:flex;gap:8px;align-items:center;">
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
             <select class="select-box" aria-label="Sort games" onchange="setSort(this.value)">
               <option value="recent" ${state.sortBy === 'recent' ? 'selected' : ''}>${d.sortRecent}</option>
               <option value="az" ${state.sortBy === 'az' ? 'selected' : ''}>${d.sortAz}</option>
             </select>
+            <button type="button" class="btn-play" onclick="openAddGameModal()">${d.addGame}</button>
             <button type="button" class="btn-ghost" onclick="rescanGames()">${d.rescan}</button>
           </div>
         </div>
@@ -1544,10 +1720,10 @@
           <h2 style="margin:0;font-size:17px;">${esc(item.title)}</h2>
           <button type="button" class="btn-icon" style="min-width:38px;min-height:38px;" onclick="closeModal()" aria-label="Close">✕</button>
         </div>
-        <div style="border-radius:8px;overflow:hidden;border:1px solid #353945;margin-bottom:14px;aspect-ratio:16/9;background:#151619;">
+        <div style="border-radius:8px;overflow:hidden;border:1px solid #353945;margin-bottom:14px;aspect-ratio:16/9;background:#0D1421;">
           <img src="${esc(item.header)}" alt="${esc(item.title)}" style="width:100%;height:100%;object-fit:cover;display:block;" />
         </div>
-        <p style="margin:0 0 16px;font-size:12px;color:#A3A8B5;">Choose how you want to download or search this game on your PC:</p>
+        <p style="margin:0 0 16px;font-size:12px;color:#A6B7CC;">Choose how you want to download or search this game on your PC:</p>
         <div style="display:flex;flex-direction:column;gap:10px;">
           <button type="button" class="btn-play" style="width:100%;" onclick="installSteamApp('${esc(item.app_id)}')">Download / Install via Steam</button>
           <a class="btn-ghost" style="width:100%;justify-content:center;text-decoration:none;min-height:44px;" href="${esc(hizUrl)}" target="_blank" rel="noopener noreferrer">Search on HizSearch</a>
@@ -1608,7 +1784,7 @@
             ${modes.map(([k, title, desc]) => `
               <button type="button" class="mode-option" aria-pressed="${state.launchMode === k}" onclick="setLaunchMode('${k}')">
                 <div style="font-size:13px;font-weight:700;">${title}</div>
-                <div style="font-size:12px;color:#A3A8B5;">${desc}</div>
+                <div style="font-size:12px;color:#A6B7CC;">${desc}</div>
               </button>
             `).join('')}
           </div>
@@ -1648,7 +1824,7 @@
           <div class="qr-box"><img src="/api/qr.svg" alt="Host pairing QR code" width="176" height="176" /></div>
           <div style="flex:1;min-width:220px;">
             <div style="font-weight:700;font-size:16px;margin-bottom:6px;">${esc(s?.host_name || 'PC Host')}</div>
-            <div style="font-size:12px;color:#A3A8B5;margin-bottom:12px;">${d.pairSub}</div>
+            <div style="font-size:12px;color:#A6B7CC;margin-bottom:12px;">${d.pairSub}</div>
             <div style="font-size:12px;color:#D7DBE5;margin-bottom:12px;">${esc(s?.wan_summary || '')}</div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;">
               <button type="button" class="btn-play" onclick="copyTicket()">${d.copyTicket}</button>
@@ -1684,7 +1860,7 @@
           <div class="card" style="display:flex;flex-direction:column;gap:12px;">
             <div>
               <div style="font-size:15px;font-weight:700;color:#fff;">${d.langTitle}</div>
-              <div style="font-size:12px;color:#A3A8B5;">${d.langSub}</div>
+              <div style="font-size:12px;color:#A6B7CC;">${d.langSub}</div>
             </div>
             <div style="display:flex;flex-wrap:wrap;gap:8px;">
               ${[['auto','Auto (System)'],['en','English'],['id','Indonesia'],['ms','Melayu'],['ja','日本語']].map(([code, lbl]) => `
@@ -1696,7 +1872,7 @@
           <div class="card" style="display:flex;flex-direction:column;gap:14px;">
             <div>
               <div style="font-size:15px;font-weight:700;color:#fff;">${d.videoTitle}</div>
-              <div style="font-size:12px;color:#A3A8B5;">${d.videoSub}</div>
+              <div style="font-size:12px;color:#A6B7CC;">${d.videoSub}</div>
             </div>
             <div class="form-grid">
               <div class="field">
@@ -1724,7 +1900,7 @@
           <div class="card" style="display:flex;flex-direction:column;gap:12px;">
             <div>
               <div style="font-size:15px;font-weight:700;color:#fff;">${d.themeTitle}</div>
-              <div style="font-size:12px;color:#A3A8B5;">${d.themeSub}</div>
+              <div style="font-size:12px;color:#A6B7CC;">${d.themeSub}</div>
             </div>
             <div id="themeSwatchRow" style="display:flex;flex-wrap:wrap;gap:8px;">
               ${VOYAGER_THEMES.map(t => `
@@ -1739,7 +1915,7 @@
           <div class="card" style="display:flex;flex-direction:column;gap:14px;">
             <div>
               <div style="font-size:15px;font-weight:700;color:#fff;">${d.advTitle}</div>
-              <div style="font-size:12px;color:#A3A8B5;">${d.advSub}</div>
+              <div style="font-size:12px;color:#A6B7CC;">${d.advSub}</div>
             </div>
             <div class="form-grid">
               <div class="field">
@@ -1773,7 +1949,7 @@
           <div class="card" style="display:flex;flex-direction:column;gap:14px;">
             <div>
               <div style="font-size:15px;font-weight:700;color:#fff;">${d.idTitle}</div>
-              <div style="font-size:12px;color:#A3A8B5;">${d.idSub}</div>
+              <div style="font-size:12px;color:#A6B7CC;">${d.idSub}</div>
             </div>
             <div class="form-grid">
               <div class="field">
@@ -1848,7 +2024,7 @@
           <button type="button" class="btn-ghost" onclick="refreshAll(false)">${d.refreshBtn}</button>
         </div>
         <div class="card log-list">
-          ${state.events.length ? state.events.slice().reverse().map(ev => `<div class="log-row">[${esc(ev.level)}] ${esc(ev.message)}</div>`).join('') : `<div style="color:#A3A8B5;">${d.noEvents}</div>`}
+          ${state.events.length ? state.events.slice().reverse().map(ev => `<div class="log-row">[${esc(ev.level)}] ${esc(ev.message)}</div>`).join('') : `<div style="color:#A6B7CC;">${d.noEvents}</div>`}
         </div>
       `;
       root.appendChild(el);
@@ -1863,11 +2039,11 @@
       root.classList.add('view-animate');
 
       if (state.loadState === 'loading') {
-        root.innerHTML = '<div class="card" style="max-width:480px;margin-top:40px;"><div style="font-weight:700;margin-bottom:6px;">Loading Host Dashboard...</div><div style="color:#A3A8B5;">Reading hardware encoder, Steam library, and network status.</div></div>';
+        root.innerHTML = '<div class="card" style="max-width:480px;margin-top:40px;"><div style="font-weight:700;margin-bottom:6px;">Loading Host Dashboard...</div><div style="color:#A6B7CC;">Reading hardware encoder, Steam library, and network status.</div></div>';
         return;
       }
       if (state.loadState === 'error') {
-        root.innerHTML = `<div class="card" style="max-width:520px;margin-top:40px;border-color:rgba(220,38,38,0.65);"><h1 style="margin:0 0 8px;font-size:18px;">Host connection error</h1><p style="margin:0 0 14px;color:#A3A8B5;">${esc(state.errorMsg)}</p><button type="button" class="btn-play" onclick="refreshAll(false)">Retry</button></div>`;
+        root.innerHTML = `<div class="card" style="max-width:520px;margin-top:40px;border-color:rgba(220,38,38,0.65);"><h1 style="margin:0 0 8px;font-size:18px;">Host connection error</h1><p style="margin:0 0 14px;color:#A6B7CC;">${esc(state.errorMsg)}</p><button type="button" class="btn-play" onclick="refreshAll(false)">Retry</button></div>`;
         return;
       }
 
@@ -1985,7 +2161,7 @@
         </div>
         <div style="display:flex;flex-wrap:wrap;gap:16px;align-items:center;margin-bottom:14px;">
           <div class="qr-box"><img src="/api/qr.svg" alt="Pairing QR" width="176" height="176" /></div>
-          <div style="flex:1;min-width:180px;font-size:12px;color:#A3A8B5;">
+          <div style="flex:1;min-width:180px;font-size:12px;color:#A6B7CC;">
             <div style="font-size:14px;font-weight:700;color:#FFFFFF;margin-bottom:6px;">${esc(s?.host_name || 'Host')}</div>
             <div style="margin-bottom:6px;">${esc(s?.wan_summary || '')}</div>
             <div>Scan from Android app to connect automatically.</div>
@@ -1999,32 +2175,92 @@
     }
 
     function openAddGameModal() {
+      const d = tHost();
       openModal(`
-        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;">
-          <h2 style="margin:0;font-size:16px;">Add Custom Game</h2>
-          <button type="button" class="btn-icon" style="min-width:38px;min-height:38px;" onclick="closeModal()" aria-label="Close">✕</button>
-        </div>
-        <p style="margin:0 0 14px;font-size:12px;color:#A3A8B5;">Icon and banner artwork are detected automatically from the Windows executable or Steam metadata.</p>
-        <form id="addGameForm" style="display:flex;flex-direction:column;gap:12px;">
+        <header class="add-game-head">
+          <span class="session-icon"><svg class="host-icon" width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-library"/></svg></span>
+          <h2 id="addGameHeading">${d.addGameTitle}</h2>
+          <button type="button" class="btn-icon" onclick="closeModal()" aria-label="${d.addClose}">✕</button>
+        </header>
+        <form id="addGameForm" class="add-game-form" aria-labelledby="addGameHeading">
+          <button id="pickGameExe" type="button" class="btn-ghost add-exe-picker">
+            <span class="session-icon"><svg class="host-icon" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5h6l2 2h10v12H3Z"/></svg></span>
+            <span><strong id="pickedGameName">${d.pickExe}</strong><small>${d.browsePc}</small></span>
+            <svg class="host-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+          </button>
+          <details class="add-exe-manual">
+            <summary>${d.enterExe}</summary>
+            <div class="field">
+              <label for="addExe">${d.exePath}</label>
+              <input id="addExe" type="text" spellcheck="false" />
+            </div>
+          </details>
           <div class="field">
-            <label for="addTitle">Game Title</label>
-            <input id="addTitle" type="text" required placeholder="Example: Resident Evil 4" />
+            <label for="addTitle">${d.gameTitle}</label>
+            <input id="addTitle" type="text" required />
           </div>
-          <div class="field">
-            <label for="addExe">Windows Executable Path</label>
-            <input id="addExe" type="text" required placeholder="D:\\Games\\RE4\\re4.exe" />
-          </div>
-          <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
-            <button type="button" class="btn-ghost" onclick="closeModal()">Cancel</button>
-            <button type="submit" class="btn-play">Add Game</button>
-          </div>
+          <p id="addGameError" class="add-game-error" role="alert" hidden></p>
+          <footer class="add-game-actions">
+            <button type="button" class="btn-ghost" onclick="closeModal()">${d.addCancel}</button>
+            <button type="submit" class="btn-play">${d.saveGame}</button>
+          </footer>
         </form>
       `);
-      document.getElementById('addGameForm').onsubmit = async (e) => {
+      const form = document.getElementById('addGameForm');
+      const error = document.getElementById('addGameError');
+      const submit = form.querySelector('[type=submit]');
+      const picker = document.getElementById('pickGameExe');
+      const exePath = document.getElementById('addExe');
+      const pickedName = document.getElementById('pickedGameName');
+      const titleInput = document.getElementById('addTitle');
+      let suggestedTitle = '';
+      function updateSelectedFile() {
+        const path = exePath.value.trim().replace(/^"|"$/g, '');
+        const filename = path.split(/[\\/]/).pop();
+        pickedName.textContent = filename || d.pickExe;
+        picker.title = path;
+      }
+      exePath.addEventListener('input', updateSelectedFile);
+      picker.onclick = async () => {
+        picker.disabled = true;
+        submit.disabled = true;
+        error.hidden = true;
+        try {
+          const result = await apiJson('/api/games/pick-executable', {
+            method: 'POST',
+            headers: { 'X-Voyager-Picker': '1' },
+          });
+          if (result.path) {
+            exePath.value = result.path;
+            updateSelectedFile();
+            if (!titleInput.value.trim() || titleInput.value === suggestedTitle) {
+              suggestedTitle = pickedName.textContent.replace(/\.exe$/i, '').replace(/_/g, ' ');
+              titleInput.value = suggestedTitle;
+            }
+          }
+        } catch (err) {
+          exePath.closest('details').open = true;
+          error.textContent = err.message;
+          error.hidden = false;
+        } finally {
+          picker.disabled = false;
+          submit.disabled = false;
+        }
+      };
+      picker.focus();
+      form.onsubmit = async (e) => {
         e.preventDefault();
-        const title = document.getElementById('addTitle').value.trim();
-        const exe = document.getElementById('addExe').value.trim();
-        if (!title || !exe) return;
+        const title = titleInput.value.trim();
+        const exe = exePath.value.trim();
+        if (!exe) {
+          error.textContent = d.pickExe;
+          error.hidden = false;
+          picker.focus();
+          return;
+        }
+        if (submit.disabled) return;
+        submit.disabled = true;
+        error.hidden = true;
         try {
           const resp = await apiJson('/api/games', {
             method: 'POST',
@@ -2032,12 +2268,20 @@
             body: JSON.stringify({ title, exe, cover: null })
           });
           state.games = resp.games || [];
-          closeModal();
+          if (form.isConnected) closeModal();
+          state.sourceFilter = 'Manual';
+          state.libraryTab = 'my';
+          state.search = '';
+          document.getElementById('searchInput').value = '';
+          state.page = 'library';
           renderRecents();
           renderView();
           showToast(`Added "${title}"`);
         } catch (err) {
-          showToast('Error: ' + err.message);
+          error.textContent = err.message;
+          error.hidden = false;
+        } finally {
+          submit.disabled = false;
         }
       };
     }

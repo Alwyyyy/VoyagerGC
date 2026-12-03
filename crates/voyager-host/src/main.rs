@@ -26,7 +26,7 @@ use tracing::{info, warn};
 use uuid::Uuid;
 use voyager_protocol::abr::{AbrConfig, AbrController};
 use voyager_protocol::library::{GameEntry, GameProfile, GameSource, LaunchMode};
-use voyager_protocol::media::{packetize_video_frame, VideoCodecFormat, VideoFrameMeta};
+use voyager_protocol::media::{VideoCodecFormat, VideoFrameMeta, VideoPacketizer};
 use voyager_protocol::packet::{Packet, SessionState};
 use voyager_protocol::DEFAULT_UDP_PORT;
 use voyager_transport::crypto::{PeerRole, SessionCipher};
@@ -204,6 +204,7 @@ async fn run_host(
     let (relay_tx, mut relay_cfg_rx) = watch::channel(initial_relay_url);
 
     let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+    let (stream_stop_tx, mut stream_stop_rx) = watch::channel(());
     let state = Arc::new(state::HostRuntimeState {
         cfg: Mutex::new(cfg),
         games: Mutex::new(initial_games),
@@ -223,6 +224,7 @@ async fn run_host(
         abr: Arc::new(Mutex::new(AbrController::new(AbrConfig::default()))),
         session: Mutex::new(state::LiveSessionSnapshot::default()),
         events: Mutex::new(VecDeque::new()),
+        stream_stop_tx,
         shutdown_tx,
         relay_tx,
         persist_config: true,
@@ -307,32 +309,73 @@ async fn run_host(
             info!("Shutting down Voyager GC Host cleanly (Tray request)...");
         }
         res = async move {
+            let mut launch_task: Option<tokio::task::JoinHandle<(GameEntry, LaunchMode, ReplyTarget, bool)>> = None;
+            let mut recv_buffer = Box::new([0; voyager_transport::session::MAX_UDP_DATAGRAM]);
             let mut owned: Option<launcher::SessionGame> = None;
             let mut phone_display = None;
             let mut manual_stream_bitrate = None;
             let mut owner = String::new();
             let mut mouse = input::MouseBridge::default();
             let mut mouse_peer = None;
+            let mut stream_target: Option<ReplyTarget> = None;
             let mut last_seen = std::time::Instant::now();
+            let mut controller_released = false;
             let mut watchdog = tokio::time::interval(Duration::from_secs(1));
             loop {
                 let (packet, target) = tokio::select! {
+                    _ = stream_stop_rx.changed() => {
+                        if let Some(task) = launch_task.take() { task.abort(); }
+                        state_loop.clear_stream().await;
+                        mouse.reset();
+                        if let Some(target) = stream_target.take() {
+                            let _ = target.send_packet(&ep_loop,
+                                &Packet::SessionStateUpdate(SessionState::Stopped)).await;
+                        }
+                        mouse_peer = None;
+                        owner.clear();
+                        drop(owned.take());
+                        phone_display.take();
+                        continue;
+                    }
+                    result = async {
+                        match launch_task.as_mut() {
+                            Some(task) => task.await,
+                            None => std::future::pending().await,
+                        }
+                    } => {
+                        launch_task.take();
+                        if let Ok((game, mode, target, ready)) = result {
+                            let update = if ready {
+                                SessionState::InGame { game_id: game.id, game_title: game.title, mode }
+                            } else {
+                                warn!("Game window not ready for '{}'", game.title);
+                                SessionState::WaitingForWindow { game_id: game.id, game_title: game.title }
+                            };
+                            let _ = target.send_packet(&ep_loop, &Packet::SessionStateUpdate(update)).await;
+                        }
+                        continue;
+                    }
                     _ = watchdog.tick() => {
                         if mouse_peer.is_some() && (!state_loop.stream_active.load(Ordering::SeqCst)
                             || last_seen.elapsed() >= Duration::from_secs(4)) {
                             mouse.reset();
                         }
-                        if (owned.is_some() || phone_display.is_some()) && last_seen.elapsed() >= Duration::from_secs(180) {
+                        if !owner.is_empty() && !controller_released && last_seen.elapsed() >= Duration::from_secs(4) {
+                            state_loop.gamepad.lock().await.disconnect();
+                            controller_released = true;
+                        }
+                        if !owner.is_empty() && last_seen.elapsed() >= Duration::from_secs(180) {
+                            if let Some(task) = launch_task.take() { task.abort(); }
+                            state_loop.clear_stream().await;
                             drop(owned.take());
                             phone_display.take();
-                            state_loop.stream_active.store(false, Ordering::SeqCst);
-                            state_loop.active_guard.lock().await.take();
-                            state_loop.gamepad.lock().await.disconnect();
-                            state_loop.session.lock().await.active_game_title = None;
+                            mouse_peer = None;
+                            stream_target = None;
+                            owner.clear();
                         }
                         continue;
                     }
-                    recv = ep_loop.recv_packet() => {
+                    recv = ep_loop.recv_packet_with_buffer(&mut recv_buffer) => {
                         match recv {
                             Ok((pkt, peer)) => (pkt, ReplyTarget::Udp(peer)),
                             Err(err) => {
@@ -372,18 +415,24 @@ async fn run_host(
                 };
                 let peer_label = target.label();
                 if peer_label == owner { last_seen = std::time::Instant::now(); }
+                let reserved = !owner.is_empty() && peer_label != owner
+                    && last_seen.elapsed() < Duration::from_secs(4);
+                if reserved && !matches!(&packet, Packet::HandshakeHello { .. } | Packet::LibraryRequest
+                    | Packet::RequestArtwork | Packet::Ping { .. } | Packet::NatPunch { .. }) {
+                    continue;
+                }
                 let mut launch_display=None;
                 let packet = match packet {
                     Packet::LaunchOnDisplay{game_id,mode,width,height}=>{
                         launch_display=Some((width.clamp(320,3840)&!1,height.clamp(180,2160)&!1));
                         Packet::LaunchGame{game_id,mode}
                     }
-                    Packet::PhoneStream {width,height,fps,codec,manual_bitrate_kbps,full_range,hdr} => {
+                    Packet::PhoneStream {stream_id,width,height,fps,codec,manual_bitrate_kbps,full_range,hdr,audio_channels} => {
                         owner = peer_label.clone();
                         last_seen = std::time::Instant::now();
                         let (width,height) = phone_display.get_or_insert_with(display::PhoneDisplay::default)
                             .apply(width.clamp(320,3840)&!1,height.clamp(180,2160)&!1);
-                        Packet::StartStream {width,height,fps,codec,max_frames:0,manual_bitrate_kbps,full_range,hdr}
+                        Packet::StartStream {stream_id,width,height,fps,codec,max_frames:0,manual_bitrate_kbps,full_range,hdr,audio_channels}
                     }
                     packet @ Packet::StartStream {..} => {phone_display.take(); packet}
                     packet => packet,
@@ -415,6 +464,7 @@ async fn run_host(
                             negotiated.initial_bitrate_kbps,
                             negotiated.bt_coexistence_guard
                         );
+                        if !reserved && !state_loop.stream_active.load(Ordering::SeqCst) {
                         *state_loop.abr.lock().await = AbrController::new(AbrConfig {
                             min_bitrate_kbps: 2_000,
                             max_bitrate_kbps: max_bitrate.max(4_000),
@@ -438,6 +488,7 @@ async fn run_host(
                                 format!("Client '{}' ({}) paired from {}", client_name, device.model_name, peer_label),
                             )
                             .await;
+                        }
                         let host_name = state_loop.cfg.lock().await.host_name.clone();
                         if let Err(err) = target
                             .send_packet(
@@ -455,12 +506,7 @@ async fn run_host(
                     }
                     Packet::LibraryRequest => {
                         let list = state_loop.games.lock().await.clone();
-                        if let Err(err) = target
-                            .send_packet(&ep_loop, &Packet::LibraryResponse { games: list })
-                            .await
-                        {
-                            warn!("Failed to send LibraryResponse: {}", err);
-                        }
+                        spawn_library_transfer(Arc::clone(&ep_loop), target, list);
                     }
                     Packet::AddManualGame {
                         title,
@@ -486,17 +532,13 @@ async fn run_host(
                             c.custom_games.push(entry.clone());
                             let _ = config::save_config(&c);
                         }
-                        let mut list = state_loop.games.lock().await;
-                        list.push(entry);
-                        state_loop
-                            .push_event("INFO", format!("Added manual game '{title}' from mobile client"))
-                            .await;
-                        if let Err(err) = target
-                            .send_packet(&ep_loop, &Packet::LibraryResponse { games: list.clone() })
-                            .await
-                        {
-                            warn!("Failed to send LibraryResponse after AddManualGame: {}", err);
-                        }
+                        let list = {
+                            let mut list = state_loop.games.lock().await;
+                            list.push(entry);
+                            list.clone()
+                        };
+                        state_loop.push_event("INFO", format!("Added manual game '{title}' from mobile client")).await;
+                        spawn_library_transfer(Arc::clone(&ep_loop), target, list);
                     }
                     Packet::LaunchGame { game_id, mode } => {
                         let game_opt = state_loop
@@ -508,21 +550,22 @@ async fn run_host(
                             .cloned();
 
                         if let Some(game) = game_opt {
-                            if owned.as_ref().is_some_and(|active| active.id==game.id) && owner!=peer_label && last_seen.elapsed()<Duration::from_secs(180) {
+                            if owned.as_ref().is_some_and(|active| active.id==game.id) && owner!=peer_label && launch_task.is_none() {
                                 owner=peer_label.clone();
                                 last_seen=std::time::Instant::now();
                                 let _=target.send_packet(&ep_loop,&Packet::SessionStateUpdate(SessionState::InGame{game_id:game.id,game_title:game.title,mode})).await;
                                 continue;
                             }
+                            if let Some(task) = launch_task.take() { task.abort(); }
+                            state_loop.clear_stream().await;
                             drop(owned.take());
                             phone_display.take();
-                            state_loop.stream_active.store(false, Ordering::SeqCst);
-                            state_loop.active_guard.lock().await.take();
                             if let Some((width,height))=launch_display{
                                 phone_display.get_or_insert_with(display::PhoneDisplay::default).apply(width,height);
                             }
                             let started = std::time::SystemTime::now();
                             owner = peer_label.clone();
+                            stream_target = Some(target.clone());
                             last_seen = std::time::Instant::now();
                             let audio_cfg = audio::AudioCaptureConfig::low_latency_stereo(mode);
                             info!(
@@ -540,28 +583,29 @@ async fn run_host(
                                 )
                                 .await;
 
-                            let ep_cb = Arc::clone(&ep_loop);
-                            let target_cb = target.clone();
-                            match launcher::launch_game_with_splash(&game, mode, move |st| {
-                                let ep_inner = Arc::clone(&ep_cb);
-                                let t_inner = target_cb.clone();
-                                async move {
-                                    let _ = t_inner
-                                        .send_packet(&ep_inner, &Packet::SessionStateUpdate(st))
-                                        .await;
+                            let _ = target.send_packet(&ep_loop, &Packet::SessionStateUpdate(
+                                SessionState::LaunchingSplash {
+                                    game_id: game.id, game_title: game.title.clone(),
+                                    status_text: format!("Starting {}...", game.title),
                                 }
-                            })
-                            .await
-                            {
-                                Ok(child) => owned = Some(launcher::SessionGame::new(child, &game, started)),
+                            )).await;
+                            match launcher::spawn_launch_target(&game) {
+                                Ok(child) => {
+                                    owned = Some(launcher::SessionGame::new(child, &game, started));
+                                    launch_task = Some(tokio::spawn(async move {
+                                        let ready = launcher::wait_for_game_window(&game).await;
+                                        (game, mode, target, ready)
+                                    }));
+                                }
                                 Err(err) => {
-                                phone_display.take();
-                                state_loop.active_guard.lock().await.take();
-                                warn!("Failed to launch '{}': {}", game.title, err);
-                                let _ = target
-                                    .send_packet(&ep_loop, &Packet::SessionStateUpdate(SessionState::Stopped))
-                                    .await;
-                            }
+                                    phone_display.take();
+                                    state_loop.clear_stream().await;
+                                    owner.clear();
+                                    stream_target = None;
+                                    warn!("Failed to launch '{}': {}", game.title, err);
+                                    let _ = target.send_packet(&ep_loop,
+                                        &Packet::SessionStateUpdate(SessionState::Stopped)).await;
+                                }
                             }
                         } else {
                             warn!("Requested unknown game_id {}", game_id);
@@ -571,6 +615,7 @@ async fn run_host(
                         }
                     }
                     Packet::StartStream {
+                        stream_id,
                         width,
                         height,
                         fps,
@@ -579,16 +624,30 @@ async fn run_host(
                         manual_bitrate_kbps,
                         full_range,
                         hdr,
+                        audio_channels,
                     } => {
                         if mouse_peer.as_ref() != Some(&peer_label) || !state_loop.stream_active.load(Ordering::SeqCst) {
                             mouse.reset();
                         }
+                        if owner != peer_label {
+                            state_loop.gamepad.lock().await.disconnect();
+                        }
                         mouse_peer = Some(peer_label.clone());
+                        stream_target = Some(target.clone());
                         owner = peer_label.clone();
                         last_seen = std::time::Instant::now();
+                        let width = width.clamp(320, 3840) & !1;
+                        let height = height.clamp(180, 2160) & !1;
                         let effective_fps = fps.clamp(15, 240);
                         manual_stream_bitrate = manual_bitrate_kbps.map(|kbps| kbps.clamp(500, 100_000));
                         let manual_bitrate = manual_stream_bitrate;
+                        let remote_ceiling = (target.is_remote_video() && manual_bitrate.is_none())
+                            .then(|| remote_video_ceiling(width, height, effective_fps));
+                        let initial_abr = {
+                            let mut abr = state_loop.abr.lock().await;
+                            abr.set_stream_ceiling(remote_ceiling);
+                            (abr.current_bitrate_kbps(), abr.current_fec_percentage())
+                        };
                         if hdr {
                             info!("HDR requested; streaming in SDR because capture supplies 8-bit SDR frames");
                         }
@@ -608,6 +667,13 @@ async fn run_host(
                             sess.target_fps = u32::from(effective_fps);
                             sess.codec = Some(format!("{:?}", codec));
                             sess.frames_sent = 0;
+                            sess.video_capture_fps = 0.0;
+                            sess.video_input_fps = 0.0;
+                            sess.video_encoded_fps = 0.0;
+                            sess.video_send_fps = 0.0;
+                            sess.video_wire_kbps = 0;
+                            sess.video_peak_frame_bytes = 0;
+                            sess.bitrate_kbps = manual_bitrate.unwrap_or(initial_abr.0);
                         }
                         state_loop
                             .push_event(
@@ -622,21 +688,24 @@ async fn run_host(
                         let (audio_tx, audio_rx) = mpsc::channel(2);
                         tokio::spawn(send_stream_media(
                             Arc::clone(&ep_loop), Arc::clone(&state_loop), gen,
-                            target.clone(), video_rx, audio_rx,
+                            target.clone(), video_rx,
                         ));
-                        let initial_abr = {
-                            let abr = state_loop.abr.lock().await;
-                            (abr.current_bitrate_kbps(), abr.current_fec_percentage())
-                        };
+                        tokio::spawn(send_stream_audio(
+                            Arc::clone(&ep_loop), Arc::clone(&state_loop), gen,
+                            target.clone(), audio_rx,
+                        ));
                         let st_stream = Arc::clone(&state_loop);
                         let audio_state = Arc::clone(&state_loop);
-                        std::thread::spawn(move || run_stream_audio(audio_tx, audio_state, gen));
+                        let desired_channels = audio_channels.unwrap_or(
+                            state_loop.cfg.lock().await.stream_settings.audio_channels);
+                        std::thread::spawn(move || run_stream_audio(audio_tx, audio_state, gen, stream_id, desired_channels));
 
                         std::thread::spawn(move || {
                             run_live_capture_stream_thread(
                                 initial_abr, video_tx,
                                 st_stream,
                                 gen,
+                                stream_id,
                                 target,
                                 width,
                                 height,
@@ -648,43 +717,19 @@ async fn run_host(
                             );
                         });
                     }
-                    Packet::StopStream => {
-                        if owned.is_some() && owner != peer_label { continue; }
-                        if mouse_peer.as_ref() == Some(&peer_label) {
-                            mouse.reset();
-                            mouse_peer = None;
-                        }
+                    Packet::StopStream | Packet::StopSession => {
+                        if owner != peer_label { continue; }
+                        if let Some(task) = launch_task.take() { task.abort(); }
+                        state_loop.clear_stream().await;
+                        mouse.reset();
+                        mouse_peer = None;
+                        stream_target = None;
+                        owner.clear();
                         drop(owned.take());
-                            phone_display.take();
-                        state_loop.active_guard.lock().await.take();
-                        state_loop.session.lock().await.active_game_title = None;
-                        let _=target.send_packet(&ep_loop,&Packet::SessionStateUpdate(SessionState::Library)).await;
-                        info!("StopStream received from {}", peer_label);
-                        state_loop.stream_active.store(false, Ordering::SeqCst);
-                        state_loop
-                            .push_event("INFO", format!("Stream stopped by client {peer_label}"))
-                            .await;
-                    }
-                    Packet::StopSession => {
-                        if owned.is_some() && owner != peer_label { continue; }
-                        if mouse_peer.as_ref() == Some(&peer_label) {
-                            mouse.reset();
-                            mouse_peer = None;
-                        }
                         phone_display.take();
-                        info!("StopSession received from {}", peer_label);
-                        state_loop.stream_active.store(false, Ordering::SeqCst);
-                        state_loop.gamepad.lock().await.disconnect();
-                        if let Some(mut g) = state_loop.active_guard.lock().await.take() {
-                            g.restore_now();
-                        }
-                        *state_loop.session.lock().await = state::LiveSessionSnapshot::default();
-                        state_loop
-                            .push_event("INFO", format!("Session ended by client {peer_label}"))
-                            .await;
-                        let _ = target
-                            .send_packet(&ep_loop, &Packet::SessionStateUpdate(SessionState::Stopped))
-                            .await;
+                        let _ = target.send_packet(&ep_loop,
+                            &Packet::SessionStateUpdate(SessionState::Library)).await;
+                        state_loop.push_event("INFO", format!("Stream stopped by client {peer_label}")).await;
                     }
                     Packet::MouseInput { seq, state } => {
                         if mouse_peer.as_ref() == Some(&peer_label) && state_loop.stream_active.load(Ordering::SeqCst) {
@@ -692,7 +737,10 @@ async fn run_host(
                         }
                     }
                     Packet::GamepadInput { seq, state: gp_state } => {
-                        state_loop.gamepad.lock().await.apply_input(seq, gp_state);
+                        if owner == peer_label && state_loop.stream_active.load(Ordering::SeqCst) {
+                            state_loop.gamepad.lock().await.apply_input(seq, gp_state);
+                            controller_released = false;
+                        }
                     }
                     Packet::RequestArtwork => {
                         let games=state_loop.games.lock().await.clone();
@@ -707,7 +755,7 @@ async fn run_host(
                         });
                     }
                     Packet::RequestKeyframe => {
-                        state_loop.idr_requested.store(true, Ordering::SeqCst);
+                        if owner == peer_label { state_loop.idr_requested.store(true, Ordering::SeqCst); }
                     }
                     Packet::InstallSteamGame { app_id } => {
                         let ok = scanner::trigger_steam_install(&app_id);
@@ -717,6 +765,7 @@ async fn run_host(
                             .await;
                     }
                     Packet::TelemetryFeedback(sample) => {
+                        if owner != peer_label || !state_loop.stream_active.load(Ordering::SeqCst) { continue; }
                         let rtt = sample.rtt_ms;
                         let mut decision = state_loop.abr.lock().await.update(sample);
                         if state_loop.stream_active.load(Ordering::SeqCst) {
@@ -795,6 +844,18 @@ impl ReplyTarget {
         }
     }
 
+    fn is_remote_video(&self) -> bool {
+        match self {
+            Self::Udp(peer) => match peer.ip() {
+                IpAddr::V4(ip) => !ip.is_private() && !ip.is_loopback() && !ip.is_link_local(),
+                IpAddr::V6(ip) => {
+                    !ip.is_unique_local() && !ip.is_loopback() && !ip.is_unicast_link_local()
+                }
+            },
+            Self::Relay(..) => true,
+        }
+    }
+
     async fn send_packet(&self, ep: &EncryptedUdpEndpoint, pkt: &Packet) -> anyhow::Result<()> {
         match self {
             Self::Udp(addr) => ep
@@ -804,6 +865,67 @@ impl ReplyTarget {
                 .map_err(Into::into),
             Self::Relay(cid, handle) => handle.send_packet(*cid, pkt).await,
         }
+    }
+}
+
+fn remote_video_ceiling(width: u16, height: u16, fps: u16) -> u32 {
+    let pixels_per_second = u64::from(width) * u64::from(height) * u64::from(fps);
+    // Reserve room for packet headers, FEC, audio, and a mobile link's variable throughput.
+    ((pixels_per_second * 65 / 1_000_000) as u32).clamp(750, 6_000)
+}
+
+fn spawn_library_transfer(
+    endpoint: Arc<EncryptedUdpEndpoint>,
+    target: ReplyTarget,
+    games: Vec<GameEntry>,
+) {
+    tokio::spawn(async move {
+        match voyager_protocol::library::LibraryPage::paginate(&games) {
+            Ok(pages) => {
+                for page in pages {
+                    if let Err(error) = target
+                        .send_packet(&endpoint, &Packet::LibraryPage(page))
+                        .await
+                    {
+                        warn!("Library transfer failed: {error}");
+                        break;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            }
+            Err(error) => warn!("Library transfer failed: {error}"),
+        }
+    });
+}
+
+// Keep mobile frame bursts bounded without adding a full frame of delay to ordinary scenes.
+struct RemoteFramePacing {
+    shards_per_batch: usize,
+    interval: Duration,
+}
+
+impl RemoteFramePacing {
+    fn new(shards: usize, wire_bytes: usize, kbps: u32) -> Self {
+        const BATCH_SHARDS: usize = 8;
+        let intervals = shards.saturating_sub(1) / BATCH_SHARDS;
+        let interval = if intervals == 0 {
+            Duration::ZERO
+        } else {
+            // Two times the encoded bitrate leaves room for FEC and occasional keyframes.
+            let spread_us = (wire_bytes as u64 * 4_000 / u64::from(kbps.max(500))).min(24_000);
+            Duration::from_micros(spread_us / intervals as u64)
+        };
+        Self {
+            shards_per_batch: BATCH_SHARDS,
+            interval,
+        }
+    }
+
+    fn deadline(&self, start: tokio::time::Instant, sent: usize) -> Option<tokio::time::Instant> {
+        if sent == 0 || self.interval.is_zero() || !sent.is_multiple_of(self.shards_per_batch) {
+            return None;
+        }
+        Some(start + self.interval * (sent / self.shards_per_batch) as u32)
     }
 }
 
@@ -820,42 +942,130 @@ async fn send_stream_media(
     generation: u64,
     target: ReplyTarget,
     mut video_rx: mpsc::Receiver<OutgoingVideo>,
-    mut audio_rx: mpsc::Receiver<Packet>,
 ) {
     let is_active = || {
         state.stream_active.load(Ordering::SeqCst)
             && state.stream_generation.load(Ordering::SeqCst) == generation
     };
     let mut sent = 0u64;
-    loop {
-        tokio::select! {
-            Some(audio) = audio_rx.recv() => {
-                if !is_active() || target.send_packet(&endpoint, &audio).await.is_err() {
-                    return;
-                }
+    let mut stats_at = std::time::Instant::now();
+    let mut stats_frames = 0u32;
+    let mut stats_bytes = 0usize;
+    let mut stats_peak_frame_bytes = 0usize;
+    let mut send_failed = false;
+    let mut udp_scratch = Vec::with_capacity(1280);
+    let mut packet = Packet::VideoShard(Default::default());
+    let pace_remote_udp = target.is_remote_video() && matches!(&target, ReplyTarget::Udp(_));
+    'frames: while let Some(frame) = video_rx.recv().await {
+        if !is_active() {
+            return;
+        }
+        let fec_pct = if frame.meta.is_keyframe {
+            frame.fec_pct.max(20)
+        } else {
+            frame.fec_pct
+        };
+        let mut shards = VideoPacketizer::new(frame.meta, &frame.bytes, fec_pct);
+        let frame_start = tokio::time::Instant::now();
+        let mut pacer = None;
+        let mut sent_shards = 0;
+        let bytes_before_frame = stats_bytes;
+        loop {
+            let Packet::VideoShard(shard) = &mut packet else {
+                unreachable!()
+            };
+            if !shards.write_next(shard) {
+                break;
             }
-            frame = video_rx.recv() => {
-                let Some(frame) = frame else { return };
+            if !is_active() {
+                return;
+            }
+            if pace_remote_udp && sent_shards == 0 {
+                let shard_count = usize::from(shard.data_shards) + usize::from(shard.parity_shards);
+                // Reserve packet envelope + UDP/IP overhead in addition to the shard payload.
+                pacer = Some(RemoteFramePacing::new(
+                    shard_count,
+                    shard_count * (shard.payload.len() + 128),
+                    frame.kbps,
+                ));
+            }
+            if let Some(deadline) = pacer
+                .as_ref()
+                .and_then(|p| p.deadline(frame_start, sent_shards))
+            {
+                tokio::time::sleep_until(deadline).await;
                 if !is_active() {
                     return;
                 }
-                let shards = packetize_video_frame(frame.meta, &frame.bytes, frame.fec_pct);
-                for shard in shards {
-                    if !is_active() || target.send_packet(&endpoint, &Packet::VideoShard(shard)).await.is_err() {
-                        return;
-                    }
+            }
+            let result = match &target {
+                ReplyTarget::Udp(peer) => endpoint
+                    .send_packet_buffered(&packet, *peer, &mut udp_scratch)
+                    .await
+                    .map_err(anyhow::Error::from),
+                _ => target.send_packet(&endpoint, &packet).await.map(|()| 0),
+            };
+            match result {
+                Ok(bytes) => {
+                    sent_shards += 1;
+                    stats_bytes += bytes;
                 }
-                sent += 1;
-                if sent.is_multiple_of(15) {
-                    let mut session = state.session.lock().await;
-                    if is_active() {
-                        session.frames_sent = sent;
-                        session.bitrate_kbps = frame.kbps;
-                        session.fec_percentage = frame.fec_pct;
+                Err(error) => {
+                    if !send_failed {
+                        warn!("Video packet send failed: {error}");
                     }
+                    send_failed = true;
+                    state.idr_requested.store(true, Ordering::SeqCst);
+                    continue 'frames;
                 }
             }
-            else => return,
+        }
+        send_failed = false;
+        stats_peak_frame_bytes = stats_peak_frame_bytes.max(stats_bytes - bytes_before_frame);
+        sent += 1;
+        stats_frames += 1;
+        let elapsed = stats_at.elapsed();
+        if elapsed >= Duration::from_secs(1) {
+            let seconds = elapsed.as_secs_f32();
+            let mut session = state.session.lock().await;
+            if is_active() {
+                session.frames_sent = sent;
+                session.bitrate_kbps = frame.kbps;
+                session.fec_percentage = fec_pct;
+                session.codec = Some(format!("{:?}", frame.meta.codec));
+                session.video_send_fps = stats_frames as f32 / seconds;
+                session.video_wire_kbps = (stats_bytes as f32 * 8.0 / (seconds * 1000.0)) as u32;
+                session.video_peak_frame_bytes = stats_peak_frame_bytes;
+            }
+            stats_frames = 0;
+            stats_bytes = 0;
+            stats_peak_frame_bytes = 0;
+            stats_at = std::time::Instant::now();
+        }
+    }
+}
+
+async fn send_stream_audio(
+    endpoint: Arc<EncryptedUdpEndpoint>,
+    state: Arc<state::HostRuntimeState>,
+    generation: u64,
+    target: ReplyTarget,
+    mut audio_rx: mpsc::Receiver<Packet>,
+) {
+    let mut send_failed = false;
+    while let Some(audio) = audio_rx.recv().await {
+        if !state.stream_active.load(Ordering::SeqCst)
+            || state.stream_generation.load(Ordering::SeqCst) != generation
+        {
+            return;
+        }
+        match target.send_packet(&endpoint, &audio).await {
+            Ok(()) => send_failed = false,
+            Err(error) if !send_failed => {
+                warn!("Audio packet send failed: {error}");
+                send_failed = true;
+            }
+            Err(_) => {}
         }
     }
 }
@@ -894,6 +1104,8 @@ fn run_stream_audio(
     tx: mpsc::Sender<Packet>,
     state: Arc<state::HostRuntimeState>,
     generation: u64,
+    stream_id: u64,
+    desired_channels: u8,
 ) {
     #[cfg(windows)]
     let _timer_guard = HighResTimerGuard::new();
@@ -901,16 +1113,10 @@ fn run_stream_audio(
         return;
     };
     let mut config = audio::AudioCaptureConfig::low_latency_stereo(LaunchMode::PrivateMonitorOff);
-    let desired_channels = state
-        .cfg
-        .try_lock()
-        .map(|c| c.stream_settings.audio_channels)
-        .unwrap_or(2);
-    config.channels = match desired_channels {
-        6 => 6,
-        8 => 8,
-        _ => 2,
-    };
+    config.channels = wasapi.output_channels(desired_channels);
+    if config.channels > 2 {
+        config.frame_duration_ms = 5;
+    }
     let mut framer = audio::AudioFramer::new(config);
     let samples = config.samples_per_frame();
     let interval = Duration::from_millis(u64::from(config.frame_duration_ms));
@@ -925,7 +1131,8 @@ fn run_stream_audio(
         {
             break;
         }
-        let packet = wasapi.poll_encoded_packet(&mut framer, now_micros(), samples);
+        let mut packet = wasapi.poll_encoded_packet(&mut framer, now_micros(), samples);
+        packet.stream_id = stream_id;
         let _ = tx.try_send(Packet::AudioFrame(packet));
         deadline = (deadline + interval).max(std::time::Instant::now());
     }
@@ -937,6 +1144,7 @@ fn run_live_capture_stream_thread(
     video_tx: mpsc::Sender<OutgoingVideo>,
     state: Arc<state::HostRuntimeState>,
     stream_gen: u64,
+    stream_id: u64,
     target: ReplyTarget,
     width: u16,
     height: u16,
@@ -956,6 +1164,8 @@ fn run_live_capture_stream_thread(
     let target_fps = fps.clamp(15, 240);
     let interval = Duration::from_nanos(1_000_000_000 / u64::from(target_fps));
     let mut next_frame_deadline = std::time::Instant::now();
+    #[cfg(windows)]
+    let constrain_bursts = target.is_remote_video() && manual_bitrate_kbps.is_none();
     #[cfg(windows)]
     let (mut dxgi_cap, mut h264_enc) = {
         let cap = match dxgi::DxgiDesktopCapturer::new() {
@@ -981,6 +1191,7 @@ fn run_live_capture_stream_thread(
                 kbps * 1000,
                 requested_codec,
                 full_range,
+                constrain_bursts,
             ) {
                 Ok(e) => {
                     info!(
@@ -1008,9 +1219,21 @@ fn run_live_capture_stream_thread(
     #[cfg(windows)]
     let mut nv12_buf = Vec::new();
     #[cfg(windows)]
-    let mut last_kbps = 0u32;
+    let mut last_kbps = manual_bitrate_kbps.unwrap_or(abr_settings.0);
+    #[cfg(windows)]
+    let mut applied_kbps = last_kbps;
+    #[cfg(windows)]
+    let mut last_forced_idr: Option<std::time::Instant> = None;
+    #[cfg(windows)]
+    let mut encoder_started = false;
+    #[cfg(windows)]
+    let mut dxgi_seeded = false;
 
     let mut queued_frames = 0u32;
+    let mut stats_capture_frames = 0u32;
+    let mut stats_input_frames = 0u32;
+    let mut stats_encoded_frames = 0u32;
+    let mut stats_at = std::time::Instant::now();
     let mut frame_id = 0u32;
     let mut capture_index = 0u32;
     let mut awaiting_idr = true;
@@ -1046,6 +1269,7 @@ fn run_live_capture_stream_thread(
         capture_index = capture_index.wrapping_add(1);
 
         let mut queue_frame = |(w, h), codec, is_keyframe: bool, capture_time_us, bytes| {
+            stats_encoded_frames += 1;
             frame_id = frame_id.wrapping_add(1);
             let inter_frame = codec != VideoCodecFormat::JpegBaseline;
             if inter_frame && awaiting_idr && !is_keyframe {
@@ -1056,6 +1280,7 @@ fn run_live_capture_stream_thread(
             }
             let frame = OutgoingVideo {
                 meta: VideoFrameMeta {
+                    stream_id,
                     frame_id,
                     width: w,
                     height: h,
@@ -1082,7 +1307,29 @@ fn run_live_capture_stream_thread(
         if let Some(enc) = h264_enc.as_mut() {
             let result = (|| -> anyhow::Result<()> {
                 if manual_bitrate_kbps.is_none() && kbps != last_kbps {
-                    enc.update_bitrate(kbps * 1000);
+                    if enc.update_bitrate(kbps * 1000) {
+                        applied_kbps = kbps;
+                    } else if kbps * 4 <= applied_kbps * 3 {
+                        let (width, height) = enc.dimensions();
+                        match h264_encoder::MfH264Encoder::new(
+                            width,
+                            height,
+                            u32::from(target_fps),
+                            kbps * 1000,
+                            enc.codec(),
+                            full_range,
+                            constrain_bursts,
+                        ) {
+                            Ok(reconfigured) => {
+                                *enc = reconfigured;
+                                applied_kbps = kbps;
+                                encoder_started = false;
+                            }
+                            Err(error) => {
+                                warn!("Encoder rejected bitrate reduction to {kbps} kbps: {error}")
+                            }
+                        }
+                    }
                     last_kbps = kbps;
                 }
                 let (ew, eh) = enc.dimensions();
@@ -1102,19 +1349,35 @@ fn run_live_capture_stream_thread(
                 if enc.is_async() {
                     drain(enc)?;
                 }
-                if enc.can_submit() {
-                    let got_nv12 = if let Some(dx) = dxgi_cap.as_mut() {
+                // Skip capture before encoding when the transport is still holding the previous frame.
+                // This keeps the encoder reference chain intact across short send stalls.
+                if enc.can_submit() && video_tx.capacity() > 0 {
+                    let dxgi_frame = if let Some(dx) = dxgi_cap.as_mut() {
                         match dx.capture_nv12(ew as usize, eh as usize, &mut nv12_buf) {
-                            Ok(captured) => captured,
+                            Ok(status) => {
+                                let available = status != dxgi::CaptureFrame::Unavailable;
+                                dxgi_seeded |= available;
+                                stats_capture_frames +=
+                                    u32::from(status == dxgi::CaptureFrame::Fresh);
+                                available
+                            }
                             Err(err) => {
                                 warn!("DXGI capture error ({err}), recreating capturer");
                                 dxgi_cap = dxgi::DxgiDesktopCapturer::new().ok();
+                                dxgi_seeded = false;
                                 false
                             }
                         }
                     } else {
+                        false
+                    };
+                    let needs_seed = !dxgi_frame
+                        && !dxgi_seeded
+                        && stream_start.elapsed() >= Duration::from_millis(200);
+                    if !dxgi_frame && (dxgi_cap.is_none() || needs_seed) {
                         let bgra =
                             capture::capture_bgra_pixels(capture_index, ew as u16, eh as u16);
+                        stats_capture_frames += 1;
                         dxgi::bgra_to_scaled_nv12(
                             &bgra,
                             ew as usize,
@@ -1123,11 +1386,21 @@ fn run_live_capture_stream_thread(
                             eh as usize,
                             &mut nv12_buf,
                         );
-                        true
-                    };
-                    if got_nv12 {
-                        let force_idr = idr_req.swap(false, Ordering::SeqCst);
+                    }
+                    if dxgi_frame || dxgi_cap.is_none() || needs_seed {
+                        let interval_elapsed = last_forced_idr
+                            .is_none_or(|last| last.elapsed() >= Duration::from_millis(500));
+                        let force_idr = !encoder_started
+                            || (interval_elapsed && idr_req.swap(false, Ordering::SeqCst));
+                        if force_idr {
+                            if !encoder_started {
+                                idr_req.store(false, Ordering::SeqCst);
+                            }
+                            last_forced_idr = Some(std::time::Instant::now());
+                        }
                         enc.submit_nv12(&nv12_buf, encoder_time_us, force_idr)?;
+                        stats_input_frames += 1;
+                        encoder_started = true;
                     }
                 }
                 drain(enc)?;
@@ -1156,7 +1429,7 @@ fn run_live_capture_stream_thread(
         #[cfg(not(windows))]
         let use_jpeg = true;
 
-        if use_jpeg {
+        if use_jpeg && video_tx.capacity() > 0 {
             let quality = if kbps >= 8_000 {
                 72
             } else if kbps >= 5_000 {
@@ -1167,6 +1440,8 @@ fn run_live_capture_stream_thread(
             if let Ok(frame) =
                 capture::capture_and_encode_frame(capture_index, width, height, quality)
             {
+                stats_capture_frames += 1;
+                stats_input_frames += 1;
                 queue_frame(
                     (frame.width, frame.height),
                     frame.codec,
@@ -1178,6 +1453,23 @@ fn run_live_capture_stream_thread(
         }
 
         let now = std::time::Instant::now();
+        let stats_duration = now.duration_since(stats_at);
+        if stats_duration >= Duration::from_secs(1) {
+            if let Ok(mut session) = state.session.try_lock() {
+                if generation.load(Ordering::SeqCst) == stream_gen {
+                    session.video_capture_fps =
+                        stats_capture_frames as f32 / stats_duration.as_secs_f32();
+                    session.video_input_fps =
+                        stats_input_frames as f32 / stats_duration.as_secs_f32();
+                    session.video_encoded_fps =
+                        stats_encoded_frames as f32 / stats_duration.as_secs_f32();
+                }
+            }
+            stats_capture_frames = 0;
+            stats_input_frames = 0;
+            stats_encoded_frames = 0;
+            stats_at = now;
+        }
         if let Some(remaining) = next_frame_deadline.checked_duration_since(now) {
             if remaining > Duration::from_millis(2) {
                 std::thread::sleep(remaining - Duration::from_millis(1));
@@ -1193,4 +1485,32 @@ fn run_live_capture_stream_thread(
         queued_frames,
         target.label()
     );
+}
+
+#[cfg(test)]
+mod bitrate_tests {
+    use super::*;
+
+    #[test]
+    fn paces_large_mobile_frames_and_leaves_small_frames_immediate() {
+        let start = tokio::time::Instant::now();
+        let small = RemoteFramePacing::new(6, 7_000, 3_500);
+        assert!(small.deadline(start, 6).is_none());
+
+        let big = RemoteFramePacing::new(96, 105_000, 3_500);
+        assert!(big.deadline(start, 7).is_none());
+        let first = big.deadline(start, 8).unwrap();
+        let last = big.deadline(start, 88).unwrap();
+        assert!(first > start && last > first);
+        assert!(last.duration_since(start) <= Duration::from_millis(24));
+    }
+
+    #[test]
+    fn mobile_video_ceiling_drops_as_resolution_drops_at_same_fps() {
+        assert!(remote_video_ceiling(1280, 720, 60) < 4_000);
+        assert!(remote_video_ceiling(818, 460, 60) < 1_600);
+        assert!(remote_video_ceiling(818, 460, 60) < remote_video_ceiling(1280, 720, 60));
+        assert!(ReplyTarget::Udp("100.64.0.42:5000".parse().unwrap()).is_remote_video());
+        assert!(!ReplyTarget::Udp("192.168.0.42:5000".parse().unwrap()).is_remote_video());
+    }
 }

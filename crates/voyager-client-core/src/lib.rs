@@ -1,6 +1,8 @@
 pub mod decoder;
 #[cfg(target_os = "android")]
 pub mod jni_android;
+#[cfg(feature = "desktop-player")]
+#[path = "desktop/player.rs"]
 pub mod player;
 
 use anyhow::{anyhow, Result};
@@ -147,15 +149,35 @@ impl VoyagerClient {
     }
 
     pub async fn fetch_library(&self) -> Result<Vec<GameEntry>> {
-        self.endpoint
-            .send_packet(&Packet::LibraryRequest, self.host_addr)
-            .await?;
-        let (resp, _) =
-            tokio::time::timeout(Duration::from_secs(5), self.endpoint.recv_packet()).await??;
-        match resp {
-            Packet::LibraryResponse { games } => Ok(games),
-            other => Err(anyhow!("unexpected library response: {other:?}")),
+        let mut buffer = Box::new([0; voyager_transport::session::MAX_UDP_DATAGRAM]);
+        for _ in 0..3 {
+            self.endpoint
+                .send_packet(&Packet::LibraryRequest, self.host_addr)
+                .await?;
+            let mut library = voyager_protocol::library::LibraryAssembler::default();
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+            while let Ok(result) = tokio::time::timeout_at(
+                deadline,
+                self.endpoint.recv_packet_with_buffer(&mut buffer),
+            )
+            .await
+            {
+                let (packet, peer) = result?;
+                if peer != self.host_addr {
+                    continue;
+                }
+                match packet {
+                    Packet::LibraryResponse { games } => return Ok(games),
+                    Packet::LibraryPage(page) => {
+                        if let Some(games) = library.push(page) {
+                            return Ok(games);
+                        }
+                    }
+                    _ => {}
+                }
+            }
         }
+        Err(anyhow!("timed out waiting for the game library"))
     }
 
     pub async fn measure_rtt_ms(&self) -> Result<f32> {
@@ -200,9 +222,11 @@ impl VoyagerClient {
         max_frames: u32,
         codec: VideoCodecFormat,
     ) -> Result<StreamBenchmarkReport> {
+        let stream_id = now_micros();
         self.endpoint
             .send_packet(
                 &Packet::StartStream {
+                    stream_id,
                     width,
                     height,
                     fps: u16::from(fps),
@@ -211,12 +235,13 @@ impl VoyagerClient {
                     manual_bitrate_kbps: None,
                     full_range: false,
                     hdr: false,
+                    audio_channels: None,
                 },
                 self.host_addr,
             )
             .await?;
 
-        let mut reassembler = FrameReassembler::new();
+        let mut reassembler = FrameReassembler::for_stream(stream_id);
         let mut pacer = FramePacer::new(FramePacingPolicy::PreferLowestLatency);
         let started = Instant::now();
         let mut observed_codec = codec;
@@ -245,7 +270,7 @@ impl VoyagerClient {
                 break;
             };
             match packet {
-                Packet::AudioFrame(audio) => {
+                Packet::AudioFrame(audio) if audio.stream_id == stream_id => {
                     audio_frames_received += 1;
                     decoded_audio_samples += decode_stereo_ima_adpcm(&audio.payload).len();
                 }

@@ -27,6 +27,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.CornerRadius
@@ -34,11 +37,13 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -55,6 +60,35 @@ import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
+private const val CAMERA_IDLE_MS = 40L
+private const val CAMERA_SMOOTHING_MS = 12f
+
+private class CameraSwipeVelocity(down: PointerInputChange) {
+    private var position = down.position
+    private var timeMs = down.uptimeMillis
+    private var velocity: Offset? = null
+
+    fun update(change: PointerInputChange): Offset? {
+        val elapsedMs = change.uptimeMillis - timeMs
+        val delta = change.position - position
+        if (elapsedMs <= 0 || delta == Offset.Zero) return null
+
+        // Use the actual sample interval and smooth short fluctuations in the touch report rate.
+        val measured = delta / elapsedMs.toFloat()
+        val previous = velocity
+        val filtered = if (previous == null || elapsedMs >= CAMERA_IDLE_MS) {
+            measured
+        } else {
+            val weight = elapsedMs / (elapsedMs + CAMERA_SMOOTHING_MS)
+            previous + (measured - previous) * weight
+        }
+        position = change.position
+        timeMs = change.uptimeMillis
+        velocity = filtered
+        return filtered
+    }
+}
+
 /**
  * Modern tactile mobile-shooter & customizable Xbox virtual controller overlay.
  * Features:
@@ -68,6 +102,8 @@ import kotlin.math.roundToInt
 fun VirtualGamepadOverlay(
     modifier: Modifier = Modifier,
     layout: ControllerLayoutState,
+    layoutProfile: Int = 0,
+    onNextProfile: () -> Unit = {},
     onLayoutChanged: (ControllerLayoutState) -> Unit,
     editMode: Boolean = false,
     onExitEditMode: () -> Unit = {},
@@ -96,6 +132,11 @@ fun VirtualGamepadOverlay(
     var manualRightTrigger by remember { mutableIntStateOf(0) }
     var manualLeftStickX by remember { mutableStateOf<Short>(0) }
     var manualLeftStickY by remember { mutableStateOf<Short>(0) }
+    var manualRightStickX by remember { mutableStateOf<Short>(0) }
+    var manualRightStickY by remember { mutableStateOf<Short>(0) }
+    var cameraStick by remember { mutableStateOf(Offset.Zero) }
+    var cameraOwner by remember { mutableStateOf<VirtualControlId?>(null) }
+    val desktopPointer = touchscreenAsTrackpad || remoteDesktopMouseMode
 
     var autoSprintEngaged by remember { mutableStateOf(false) }
     var prevLogicalSprinting by remember { mutableStateOf(false) }
@@ -117,6 +158,16 @@ fun VirtualGamepadOverlay(
     // Editor selection state
     var selectedBtnId by remember { mutableStateOf<VirtualControlId?>(VirtualControlId.RT) }
     var editingCameraZone by remember { mutableStateOf(false) }
+    var selectedStick by remember { mutableStateOf<String?>(null) }
+    val currentLayout = remember(layout) { mutableStateOf(layout) }
+    val saveLayout by rememberUpdatedState(onLayoutChanged)
+    fun adjustLayout(change: (ControllerLayoutState) -> ControllerLayoutState) {
+        val updated = change(currentLayout.value).copy(presetName = "custom")
+        currentLayout.value = updated
+        saveLayout(updated)
+    }
+    val touchSensitivity by rememberUpdatedState(cameraSensitivity)
+    val sendGamepadState by rememberUpdatedState(onGamepadState)
 
     fun hapticTap(strong: Boolean = false) {
         if (!enableHaptic) return
@@ -148,7 +199,11 @@ fun VirtualGamepadOverlay(
         state.rightTrigger = maxOf(manualRightTrigger, addRt)
         state.leftStickX = if (sprintLocked) 0 else manualLeftStickX
         state.leftStickY = if (sprintLocked) Short.MAX_VALUE else manualLeftStickY
-        onGamepadState(state.copy())
+        val x = manualRightStickX + cameraStick.x * Short.MAX_VALUE
+        val y = manualRightStickY + cameraStick.y * Short.MAX_VALUE
+        state.rightStickX = x.coerceIn(-32767f, 32767f).roundToInt().toShort()
+        state.rightStickY = y.coerceIn(-32767f, 32767f).roundToInt().toShort()
+        sendGamepadState(state.copy())
     }
 
     fun updateLogicalSprinting(sprinting: Boolean) {
@@ -217,37 +272,32 @@ fun VirtualGamepadOverlay(
         return (v * Short.MAX_VALUE).roundToInt().toShort()
     }
 
-    // Converts right-screen touch-look drag delta into smooth Right Analog Stick velocity.
-    fun feedCameraDrag(dxPx: Float, dyPx: Float) {
-        val basePx = with(density) { 18.dp.toPx() }.coerceAtLeast(10f)
-        val sens = cameraSensitivity.coerceIn(0.3f, 3.0f)
-        val nx = ((dxPx / basePx) * sens).coerceIn(-1f, 1f)
-        val ny = ((-dyPx / basePx) * sens).coerceIn(-1f, 1f)
-        state.rightStickX = (nx * Short.MAX_VALUE).roundToInt().toShort()
-        state.rightStickY = (ny * Short.MAX_VALUE).roundToInt().toShort()
-        emit()
+    fun resetCameraStick(source: VirtualControlId?) {
+        if (cameraOwner != source) return
         camDecayJob?.cancel()
-        camDecayJob = scope.launch {
-            delay(55L)
-            if (state.rightStickX != 0.toShort() || state.rightStickY != 0.toShort()) {
-                state.rightStickX = 0
-                state.rightStickY = 0
-                emit()
-            }
+        if (cameraStick != Offset.Zero) {
+            cameraStick = Offset.Zero
+            emit()
         }
     }
 
-    fun resetCameraStick() {
+    fun feedCameraDrag(velocity: Offset, source: VirtualControlId?) {
+        val basePx = with(density) { 18.dp.toPx() }
+        val gain = touchSensitivity.coerceIn(0.3f, 8.0f) * (1000f / 60f) / basePx
+        val stick = Offset(velocity.x * gain, -velocity.y * gain)
+        cameraOwner = source
+        cameraStick = stick / stick.getDistance().coerceAtLeast(1f)
+        emit()
         camDecayJob?.cancel()
-        if (state.rightStickX != 0.toShort() || state.rightStickY != 0.toShort()) {
-            state.rightStickX = 0
-            state.rightStickY = 0
+        camDecayJob = scope.launch {
+            delay(CAMERA_IDLE_MS)
+            cameraStick = Offset.Zero
             emit()
         }
     }
 
     // Release any held virtual buttons when overlay mode is disabled or entering editor.
-    DisposableEffect(showOnScreenControls, onlyL3R3, editMode, autoSprintForward, sprintLockPopup) {
+    DisposableEffect(showOnScreenControls, onlyL3R3, editMode, autoSprintForward, sprintLockPopup, desktopPointer, layout.cameraZone.enabled) {
         onDispose {
             camDecayJob?.cancel()
             sprintPulseJob?.cancel()
@@ -263,8 +313,10 @@ fun VirtualGamepadOverlay(
             leftStickDragging = false
             showLockPopupDuringDrag = false
             lockZoneHovered = false
-            state.rightStickX = 0
-            state.rightStickY = 0
+            manualRightStickX = 0
+            manualRightStickY = 0
+            cameraStick = Offset.Zero
+            cameraOwner = null
             emit()
         }
     }
@@ -274,7 +326,7 @@ fun VirtualGamepadOverlay(
         val screenHpx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
 
         // Layer 1: Background Touchscreen Mouse Layer (active outside edit mode)
-        if (!editMode && (touchscreenAsTrackpad || remoteDesktopMouseMode)) {
+        if (!editMode && desktopPointer) {
             TouchMouseCanvas(
                 modifier = Modifier.fillMaxSize(),
                 directDesktopMode = remoteDesktopMouseMode,
@@ -283,7 +335,7 @@ fun VirtualGamepadOverlay(
         }
 
         // Layer 2: Right-Screen Touch-Look Camera Zone (only when full controls active & cameraZone enabled)
-        val camActive = (showOnScreenControls || editMode) && !onlyL3R3 && layout.cameraZone.enabled
+        val camActive = (showOnScreenControls || editMode) && (editMode || !onlyL3R3) && (editMode || !desktopPointer && layout.cameraZone.enabled)
         if (camActive) {
             val cz = layout.cameraZone
             val czLeftPx = (cz.leftFrac * screenWpx).roundToInt()
@@ -297,28 +349,38 @@ fun VirtualGamepadOverlay(
                     .size(czW, czH)
                     .then(
                         if (!editMode) {
-                            Modifier.pointerInput(cameraSensitivity) {
+                            Modifier.pointerInput(Unit) {
                                 awaitEachGesture {
                                     // requireUnconsumed = true guarantees buttons on top NEVER leak into camera movement
                                     val down = awaitFirstDown(requireUnconsumed = true)
-                                    var prev = down.position
-                                    do {
-                                        val ev = awaitPointerEvent()
-                                        val ch = ev.changes.firstOrNull { it.id == down.id }
-                                        if (ch != null && ch.pressed && !ch.isConsumed) {
-                                            val d = ch.position - prev
-                                            prev = ch.position
-                                            if (d.x != 0f || d.y != 0f) {
-                                                feedCameraDrag(d.x, d.y)
-                                            }
-                                            ch.consume()
+                                    val swipe = CameraSwipeVelocity(down)
+                                    try {
+                                        while (true) {
+                                            val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id }
+                                            if (change == null || !change.pressed || change.isConsumed) break
+                                            swipe.update(change)?.let { feedCameraDrag(it, source = null) }
+                                            change.consume()
                                         }
-                                    } while (ev.changes.any { it.id == down.id && it.pressed })
-                                    resetCameraStick()
+                                    } finally {
+                                        resetCameraStick(source = null)
+                                    }
                                 }
                             }
                         } else {
-                            Modifier
+                            Modifier.editorDrag(onSelect = {
+                                editingCameraZone = true
+                                selectedStick = null
+                            }) { dx, dy ->
+                                adjustLayout { current ->
+                                    val zone = current.cameraZone
+                                    val x = (dx / screenWpx).coerceIn(-zone.leftFrac, 1f - zone.rightFrac)
+                                    val y = (dy / screenHpx).coerceIn(-zone.topFrac, 1f - zone.bottomFrac)
+                                    current.copy(cameraZone = zone.copy(
+                                        leftFrac = zone.leftFrac + x, rightFrac = zone.rightFrac + x,
+                                        topFrac = zone.topFrac + y, bottomFrac = zone.bottomFrac + y,
+                                    ))
+                                }
+                            }
                         },
                     ),
             ) {
@@ -326,7 +388,7 @@ fun VirtualGamepadOverlay(
                     // Dashed translucent visual preview of Camera Zone in Editor
                     Canvas(modifier = Modifier.fillMaxSize()) {
                         drawRoundRect(
-                            color = themePrimary.copy(alpha = if (editingCameraZone) 0.24f else 0.12f),
+                            color = themePrimary.copy(alpha = if (editingCameraZone) cz.opacity else cz.opacity * 0.5f),
                             cornerRadius = CornerRadius(14.dp.toPx(), 14.dp.toPx()),
                         )
                         drawRoundRect(
@@ -358,23 +420,13 @@ fun VirtualGamepadOverlay(
                                 .size(34.dp)
                                 .background(themePrimary, CircleShape)
                                 .border(2.dp, Color.White, CircleShape)
-                                .pointerInput(cz, screenWpx, screenHpx) {
-                                    awaitEachGesture {
-                                        val down = awaitFirstDown(requireUnconsumed = false)
-                                        down.consume()
-                                        var cur = cz
-                                        do {
-                                            val ev = awaitPointerEvent()
-                                            val ch = ev.changes.firstOrNull { it.id == down.id }
-                                            if (ch != null && ch.pressed) {
-                                                val delta = ch.position - ch.previousPosition
-                                                val nl = (cur.leftFrac + delta.x / screenWpx).coerceIn(0.05f, cur.rightFrac - 0.18f)
-                                                val nt = (cur.topFrac + delta.y / screenHpx).coerceIn(0.05f, cur.bottomFrac - 0.18f)
-                                                cur = cur.copy(leftFrac = nl, topFrac = nt)
-                                                onLayoutChanged(layout.copy(presetName = "custom", cameraZone = cur))
-                                                ch.consume()
-                                            }
-                                        } while (ev.changes.any { it.pressed })
+                                .editorDrag { dx, dy ->
+                                    adjustLayout { current ->
+                                        val zone = current.cameraZone
+                                        current.copy(cameraZone = zone.copy(
+                                            leftFrac = (zone.leftFrac + dx / screenWpx).coerceIn(0f, (zone.rightFrac - 0.15f).coerceAtLeast(0f)),
+                                            topFrac = (zone.topFrac + dy / screenHpx).coerceIn(0f, (zone.bottomFrac - 0.15f).coerceAtLeast(0f)),
+                                        ))
                                     }
                                 },
                             contentAlignment = Alignment.Center,
@@ -389,23 +441,13 @@ fun VirtualGamepadOverlay(
                                 .size(34.dp)
                                 .background(themePrimary, CircleShape)
                                 .border(2.dp, Color.White, CircleShape)
-                                .pointerInput(cz, screenWpx, screenHpx) {
-                                    awaitEachGesture {
-                                        val down = awaitFirstDown(requireUnconsumed = false)
-                                        down.consume()
-                                        var cur = cz
-                                        do {
-                                            val ev = awaitPointerEvent()
-                                            val ch = ev.changes.firstOrNull { it.id == down.id }
-                                            if (ch != null && ch.pressed) {
-                                                val delta = ch.position - ch.previousPosition
-                                                val nr = (cur.rightFrac + delta.x / screenWpx).coerceIn(cur.leftFrac + 0.18f, 0.99f)
-                                                val nb = (cur.bottomFrac + delta.y / screenHpx).coerceIn(cur.topFrac + 0.18f, 0.99f)
-                                                cur = cur.copy(rightFrac = nr, bottomFrac = nb)
-                                                onLayoutChanged(layout.copy(presetName = "custom", cameraZone = cur))
-                                                ch.consume()
-                                            }
-                                        } while (ev.changes.any { it.pressed })
+                                .editorDrag { dx, dy ->
+                                    adjustLayout { current ->
+                                        val zone = current.cameraZone
+                                        current.copy(cameraZone = zone.copy(
+                                            rightFrac = (zone.rightFrac + dx / screenWpx).coerceIn((zone.leftFrac + 0.15f).coerceAtMost(1f), 1f),
+                                            bottomFrac = (zone.bottomFrac + dy / screenHpx).coerceIn((zone.topFrac + 0.15f).coerceAtMost(1f), 1f),
+                                        ))
                                     }
                                 },
                             contentAlignment = Alignment.Center,
@@ -419,60 +461,8 @@ fun VirtualGamepadOverlay(
 
         // Layer 3: On-Screen Controls
         if (showOnScreenControls || editMode) {
-            if (onlyL3R3 && !editMode) {
-                // Companion mode: Only L3, R3, and optional Xbox Guide button
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 22.dp, vertical = 18.dp),
-                ) {
-                    TactileVirtualButton(
-                        config = VirtualButtonConfig(VirtualControlId.L3, 0f, 0f, 58f, 0.85f, ControllerIcon.SPRINT),
-                        fallbackText = "L3",
-                        themePrimary = themePrimary,
-                        themeAccent = themeAccent,
-                        selectedInEditor = false,
-                        editMode = false,
-                        onPressChanged = { setControlPressed(VirtualControlId.L3, it) },
-                        onCameraDrag = { _, _ -> },
-                        onCameraRelease = {},
-                        onEditorSelect = {},
-                        onEditorDrag = { _, _ -> },
-                        modifier = Modifier.align(Alignment.BottomStart),
-                    )
-                    if (showGuideButton) {
-                        TactileVirtualButton(
-                            config = VirtualButtonConfig(VirtualControlId.GUIDE, 0f, 0f, 54f, 0.85f, ControllerIcon.GUIDE),
-                            fallbackText = "XBOX",
-                            themePrimary = themePrimary,
-                            themeAccent = themeAccent,
-                            selectedInEditor = false,
-                            editMode = false,
-                            onPressChanged = { setControlPressed(VirtualControlId.GUIDE, it) },
-                            onCameraDrag = { _, _ -> },
-                            onCameraRelease = {},
-                            onEditorSelect = {},
-                            onEditorDrag = { _, _ -> },
-                            modifier = Modifier.align(Alignment.BottomCenter),
-                        )
-                    }
-                    TactileVirtualButton(
-                        config = VirtualButtonConfig(VirtualControlId.R3, 0f, 0f, 58f, 0.85f, ControllerIcon.MELEE),
-                        fallbackText = "R3",
-                        themePrimary = themePrimary,
-                        themeAccent = themeAccent,
-                        selectedInEditor = false,
-                        editMode = false,
-                        onPressChanged = { setControlPressed(VirtualControlId.R3, it) },
-                        onCameraDrag = { _, _ -> },
-                        onCameraRelease = {},
-                        onEditorSelect = {},
-                        onEditorDrag = { _, _ -> },
-                        modifier = Modifier.align(Alignment.BottomEnd),
-                    )
-                }
-            } else {
-                // Left Analog Stick (draggable in editMode) + Auto-Sprint / PUBG Sprint Lock Pop-up
+            if (!onlyL3R3 || editMode) {
+                // Left Analog Stick (draggable in editMode) + Auto-Sprint / Sprint Lock Pop-up
                 val lsSize = layout.leftStickSizeDp.dp
                 val lsHalfPx = with(density) { (lsSize / 2).toPx() }
                 val lsCenterX = layout.leftStickX * screenWpx
@@ -482,6 +472,8 @@ fun VirtualGamepadOverlay(
                 VirtualAnalogStick(
                     size = lsSize,
                     label = "L",
+                        opacity = layout.leftStickOpacity,
+                        onEditorSelect = { selectedStick = "L"; editingCameraZone = false },
                     themePrimary = themePrimary,
                     themeAccent = themeAccent,
                     editMode = editMode,
@@ -541,11 +533,14 @@ fun VirtualGamepadOverlay(
                         }
                     },
                     onEditorDrag = { dxPx, dyPx ->
-                        val nx = (layout.leftStickX + dxPx / screenWpx).coerceIn(0.08f, 0.92f)
-                        val ny = (layout.leftStickY + dyPx / screenHpx).coerceIn(0.12f, 0.90f)
-                        onLayoutChanged(layout.copy(presetName = "custom", leftStickX = nx, leftStickY = ny))
-                    },
-                    modifier = Modifier.offset {
+                            adjustLayout { current ->
+                                current.copy(
+                                    leftStickX = (current.leftStickX + dxPx / screenWpx).coerceIn(0.06f, 0.94f),
+                                    leftStickY = (current.leftStickY + dyPx / screenHpx).coerceIn(0.1f, 0.92f),
+                                )
+                            }
+                        },
+                        modifier = Modifier.offset {
                         IntOffset(
                             (lsCenterX - lsHalfPx).roundToInt(),
                             (lsCenterY - lsHalfPx).roundToInt(),
@@ -553,7 +548,7 @@ fun VirtualGamepadOverlay(
                     },
                 )
 
-                // Floating PUBG-style Sprint Lock Pop-up / Auto-Run status badge right above the Left Stick
+                // Floating Sprint Lock Pop-up / Auto-Run status badge right above the Left Stick
                 val showPopupBadge = !editMode && (
                     (sprintLockPopup && (showLockPopupDuringDrag || sprintLocked)) ||
                         (autoSprintForward && thresholdSprinting)
@@ -625,18 +620,23 @@ fun VirtualGamepadOverlay(
                     VirtualAnalogStick(
                         size = rsSize,
                         label = "R",
+                        opacity = layout.rightStickOpacity,
+                        onEditorSelect = { selectedStick = "R"; editingCameraZone = false },
                         themePrimary = themePrimary,
                         themeAccent = themeAccent,
                         editMode = editMode,
                         onMoved = { nx, ny ->
-                            state.rightStickX = applyDeadzone(nx)
-                            state.rightStickY = applyDeadzone(-ny)
+                            manualRightStickX = applyDeadzone(nx)
+                            manualRightStickY = applyDeadzone(-ny)
                             emit()
                         },
                         onEditorDrag = { dxPx, dyPx ->
-                            val nx = (layout.rightStickX + dxPx / screenWpx).coerceIn(0.08f, 0.92f)
-                            val ny = (layout.rightStickY + dyPx / screenHpx).coerceIn(0.12f, 0.90f)
-                            onLayoutChanged(layout.copy(presetName = "custom", rightStickX = nx, rightStickY = ny))
+                            adjustLayout { current ->
+                                current.copy(
+                                    rightStickX = (current.rightStickX + dxPx / screenWpx).coerceIn(0.06f, 0.94f),
+                                    rightStickY = (current.rightStickY + dyPx / screenHpx).coerceIn(0.1f, 0.92f),
+                                )
+                            }
                         },
                         modifier = Modifier.offset {
                             IntOffset(
@@ -647,50 +647,53 @@ fun VirtualGamepadOverlay(
                     )
                 }
 
-                // All customizable tactile action buttons
-                layout.buttons.forEach { btn ->
-                    val shouldShow = when {
-                        editMode -> true
-                        btn.id == VirtualControlId.GUIDE -> showGuideButton && btn.visible
-                        else -> btn.visible
-                    }
-                    if (!shouldShow) return@forEach
+            }
 
-                    val halfPx = with(density) { (btn.sizeDp.dp / 2).toPx() }
-                    TactileVirtualButton(
-                        config = btn,
-                        fallbackText = resolveTextLabel(btn.id),
-                        themePrimary = themePrimary,
-                        themeAccent = themeAccent,
-                        selectedInEditor = editMode && selectedBtnId == btn.id && !editingCameraZone,
-                        editMode = editMode,
-                        onPressChanged = { pressed -> setControlPressed(btn.id, pressed) },
-                        onCameraDrag = { dx, dy ->
-                            if (btn.followCamera) feedCameraDrag(dx, dy)
-                        },
-                        onCameraRelease = {
-                            if (btn.followCamera) resetCameraStick()
-                        },
-                        onEditorSelect = {
-                            editingCameraZone = false
-                            selectedBtnId = btn.id
-                        },
-                        onEditorDrag = { dxPx, dyPx ->
-                            val nx = (btn.xFrac + dxPx / screenWpx).coerceIn(0.04f, 0.96f)
-                            val ny = (btn.yFrac + dyPx / screenHpx).coerceIn(0.06f, 0.94f)
-                            val updated = layout.buttons.map {
-                                if (it.id == btn.id) it.copy(xFrac = nx, yFrac = ny) else it
-                            }
-                            onLayoutChanged(layout.copy(presetName = "custom", buttons = updated))
-                        },
-                        modifier = Modifier.offset {
-                            IntOffset(
-                                (btn.xFrac * screenWpx - halfPx).roundToInt(),
-                                (btn.yFrac * screenHpx - halfPx).roundToInt(),
-                            )
-                        },
-                    )
+            // All customizable tactile action buttons
+            layout.buttons.forEach { btn ->
+                val shouldShow = when {
+                    editMode -> true
+                    btn.id == VirtualControlId.GUIDE -> showGuideButton && (onlyL3R3 || btn.visible)
+                    onlyL3R3 -> btn.id == VirtualControlId.L3 || btn.id == VirtualControlId.R3
+                    else -> btn.visible
                 }
+                if (!shouldShow) return@forEach
+
+                val halfPx = with(density) { (btn.sizeDp.dp / 2).toPx() }
+                TactileVirtualButton(
+                    config = btn,
+                    fallbackText = resolveTextLabel(btn.id),
+                    themePrimary = themePrimary,
+                    themeAccent = themeAccent,
+                    selectedInEditor = editMode && selectedBtnId == btn.id && !editingCameraZone,
+                    editMode = editMode,
+                    onPressChanged = { pressed -> setControlPressed(btn.id, pressed) },
+                    onCameraDrag = { velocity ->
+                        if (!desktopPointer) feedCameraDrag(velocity, btn.id)
+                    },
+                    onCameraRelease = { resetCameraStick(btn.id) },
+                    onEditorSelect = {
+                        editingCameraZone = false
+                        selectedStick = null
+                        selectedBtnId = btn.id
+                    },
+                    onEditorDrag = { dxPx, dyPx ->
+                        adjustLayout { current ->
+                            current.copy(buttons = current.buttons.map { item ->
+                                if (item.id != btn.id) item else item.copy(
+                                    xFrac = (item.xFrac + dxPx / screenWpx).coerceIn(0.04f, 0.96f),
+                                    yFrac = (item.yFrac + dyPx / screenHpx).coerceIn(0.06f, 0.94f),
+                                )
+                            })
+                        }
+                    },
+                    modifier = Modifier.offset {
+                        IntOffset(
+                            (btn.xFrac * screenWpx - halfPx).roundToInt(),
+                            (btn.yFrac * screenHpx - halfPx).roundToInt(),
+                        )
+                    },
+                )
             }
         }
 
@@ -698,7 +701,10 @@ fun VirtualGamepadOverlay(
         if (editMode) {
             ControllerLayoutEditorHud(
                 layout = layout,
-                selectedBtnId = selectedBtnId,
+                layoutProfile = layoutProfile,
+                onNextProfile = onNextProfile,
+                selectedStick = selectedStick,
+                selectedBtnId = selectedBtnId.takeIf { selectedStick == null },
                 editingCameraZone = editingCameraZone,
                 strings = strings,
                 themePrimary = themePrimary,
@@ -714,6 +720,9 @@ fun VirtualGamepadOverlay(
 @Composable
 private fun ControllerLayoutEditorHud(
     layout: ControllerLayoutState,
+    layoutProfile: Int,
+    onNextProfile: () -> Unit,
+    selectedStick: String?,
     selectedBtnId: VirtualControlId?,
     editingCameraZone: Boolean,
     strings: VoyagerStrings,
@@ -739,11 +748,18 @@ private fun ControllerLayoutEditorHud(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             EditorPill(
-                label = strings.editorPresetShooter,
-                active = layout.presetName == "shooter",
+                label = "${strings.layoutProfileTitle} ${layoutProfile + 1}",
+                active = false,
                 themePrimary = themePrimary,
                 themeAccent = themeAccent,
-                onClick = { onLayoutChanged(ControllerLayoutState.shooterPreset()) },
+                onClick = onNextProfile,
+            )
+            EditorPill(
+                label = strings.resetDefault,
+                active = false,
+                themePrimary = themePrimary,
+                themeAccent = themeAccent,
+                onClick = { onLayoutChanged(ControllerLayoutState.classicPreset()) },
             )
             EditorPill(
                 label = strings.editorPresetClassic,
@@ -753,7 +769,14 @@ private fun ControllerLayoutEditorHud(
                 onClick = { onLayoutChanged(ControllerLayoutState.classicPreset()) },
             )
             EditorPill(
-                label = if (layout.cameraZone.enabled) "Cam Zone: ON" else "Cam Zone: OFF",
+                label = strings.editorPresetShooter,
+                active = layout.presetName == "shooter",
+                themePrimary = themePrimary,
+                themeAccent = themeAccent,
+                onClick = { onLayoutChanged(ControllerLayoutState.shooterPreset()) },
+            )
+            EditorPill(
+                label = "${strings.editorCamZoneLabel} · ${if (layout.cameraZone.enabled) strings.toggleOn else strings.toggleOff}",
                 active = editingCameraZone,
                 themePrimary = themePrimary,
                 themeAccent = themeAccent,
@@ -770,7 +793,7 @@ private fun ControllerLayoutEditorHud(
                 },
             )
             EditorPill(
-                label = if (layout.rightStickVisible) "Stick R: ON" else "Stick R: OFF",
+                label = "${strings.stickRight} · ${if (layout.rightStickVisible) strings.toggleOn else strings.toggleOff}",
                 active = layout.rightStickVisible,
                 themePrimary = themePrimary,
                 themeAccent = themeAccent,
@@ -788,6 +811,43 @@ private fun ControllerLayoutEditorHud(
                 contentAlignment = Alignment.Center,
             ) {
                 Text(strings.editorSaveDone, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+            }
+        }
+
+        if (selectedStick != null || editingCameraZone) {
+            val left = selectedStick == "L"
+            val opacity = if (editingCameraZone) layout.cameraZone.opacity
+                else if (left) layout.leftStickOpacity else layout.rightStickOpacity
+            Column(
+                Modifier.align(Alignment.BottomCenter).widthIn(max = 360.dp)
+                    .background(Color(0xE6151619), RoundedCornerShape(12.dp)).padding(10.dp),
+            ) {
+                Text(if (editingCameraZone) strings.editorCamZoneLabel else if (left) strings.stickLeft else strings.stickRight, color = Color.White)
+                if (!editingCameraZone) {
+                    Text(strings.layoutSizeTitle, color = Color.White)
+                    Slider(
+                        value = if (left) layout.leftStickSizeDp else layout.rightStickSizeDp,
+                        onValueChange = {
+                            onLayoutChanged(if (left) layout.copy(presetName = "custom", leftStickSizeDp = it)
+                                else layout.copy(presetName = "custom", rightStickSizeDp = it))
+                        },
+                        valueRange = if (left) 80f..170f else 76f..160f,
+                        modifier = Modifier.height(36.dp),
+                    )
+                }
+                Text(strings.layoutOpacityTitle, color = Color.White)
+                Slider(
+                    value = opacity,
+                    onValueChange = {
+                        onLayoutChanged(when {
+                            editingCameraZone -> layout.copy(presetName = "custom", cameraZone = layout.cameraZone.copy(opacity = it))
+                            left -> layout.copy(presetName = "custom", leftStickOpacity = it)
+                            else -> layout.copy(presetName = "custom", rightStickOpacity = it)
+                        })
+                    },
+                    valueRange = if (editingCameraZone) 0.05f..0.8f else 0.2f..1f,
+                    modifier = Modifier.height(36.dp),
+                )
             }
         }
 
@@ -822,7 +882,7 @@ private fun ControllerLayoutEditorHud(
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         EditorPill(
-                            label = "${strings.editorFollowCam}: ${if (selectedBtn.followCamera) "ON" else "OFF"}",
+                            label = "${strings.editorFollowCam}: ${if (selectedBtn.followCamera) strings.toggleOn else strings.toggleOff}",
                             active = selectedBtn.followCamera,
                             themePrimary = themePrimary,
                             themeAccent = themeAccent,
@@ -845,7 +905,7 @@ private fun ControllerLayoutEditorHud(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-                        Text("Size ${selectedBtn.sizeDp.toInt()}", color = Color(0xFFA3A8B5), fontSize = 10.sp)
+                        Text("${strings.layoutSizeTitle} ${selectedBtn.sizeDp.toInt()}", color = Color(0xFFA3A8B5), fontSize = 10.sp)
                         Slider(
                             value = selectedBtn.sizeDp,
                             onValueChange = { v -> mutateBtn { it.copy(sizeDp = v) } },
@@ -855,7 +915,7 @@ private fun ControllerLayoutEditorHud(
                         )
                     }
                     Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-                        Text("Opac ${(selectedBtn.opacity * 100).toInt()}%", color = Color(0xFFA3A8B5), fontSize = 10.sp)
+                        Text("${strings.layoutOpacityTitle} ${(selectedBtn.opacity * 100).toInt()}%", color = Color(0xFFA3A8B5), fontSize = 10.sp)
                         Slider(
                             value = selectedBtn.opacity,
                             onValueChange = { v -> mutateBtn { it.copy(opacity = v) } },
@@ -947,13 +1007,16 @@ private fun TactileVirtualButton(
     selectedInEditor: Boolean,
     editMode: Boolean,
     onPressChanged: (Boolean) -> Unit,
-    onCameraDrag: (Float, Float) -> Unit,
+    onCameraDrag: (Offset) -> Unit,
     onCameraRelease: () -> Unit,
     onEditorSelect: () -> Unit,
     onEditorDrag: (Float, Float) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var pressed by remember { mutableStateOf(false) }
+    val updatePressed by rememberUpdatedState(onPressChanged)
+    val updateCamera by rememberUpdatedState(onCameraDrag)
+    val releaseCamera by rememberUpdatedState(onCameraRelease)
     val scale by animateFloatAsState(
         targetValue = if (pressed) 0.89f else 1f,
         animationSpec = tween(70),
@@ -975,53 +1038,32 @@ private fun TactileVirtualButton(
     Box(
         modifier = modifier
             .size(config.sizeDp.dp)
-            .offset(y = depthOffset)
-            .scale(scale)
+            .then(if (editMode) Modifier.editorDrag(onEditorSelect, onEditorDrag) else Modifier)
             .pointerInput(editMode, config.id, config.followCamera) {
-                if (editMode) {
-                    awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false)
-                        onEditorSelect()
-                        down.consume()
-                        do {
-                            val ev = awaitPointerEvent()
-                            val ch = ev.changes.firstOrNull { it.id == down.id }
-                            if (ch != null && ch.pressed) {
-                                val delta = ch.position - ch.previousPosition
-                                if (delta.x != 0f || delta.y != 0f) {
-                                    onEditorDrag(delta.x, delta.y)
-                                }
-                                ch.consume()
-                            }
-                        } while (ev.changes.any { it.pressed })
-                    }
-                } else {
+                if (!editMode) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
                         down.consume()
                         pressed = true
-                        onPressChanged(true)
-                        var prev = down.position
-                        do {
-                            val ev = awaitPointerEvent()
-                            val ch = ev.changes.firstOrNull { it.id == down.id }
-                            if (ch != null && ch.pressed) {
-                                if (config.followCamera) {
-                                    val d = ch.position - prev
-                                    prev = ch.position
-                                    if (d.x != 0f || d.y != 0f) {
-                                        onCameraDrag(d.x, d.y)
-                                    }
-                                }
-                                ch.consume()
+                        updatePressed(true)
+                        val swipe = if (config.followCamera) CameraSwipeVelocity(down) else null
+                        try {
+                            while (true) {
+                                val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id }
+                                if (change == null || !change.pressed) break
+                                swipe?.update(change)?.let(updateCamera)
+                                change.consume()
                             }
-                        } while (ev.changes.any { it.id == down.id && it.pressed })
-                        pressed = false
-                        onPressChanged(false)
-                        if (config.followCamera) onCameraRelease()
+                        } finally {
+                            pressed = false
+                            updatePressed(false)
+                            if (config.followCamera) releaseCamera()
+                        }
                     }
                 }
-            },
+            }
+            .offset(y = depthOffset)
+            .scale(scale),
         contentAlignment = Alignment.Center,
     ) {
         // Tactile 3D base shadow + frosted radial glass dome
@@ -1118,14 +1160,20 @@ fun ControllerActionIcon(
 
         when (icon) {
             ControllerIcon.FIRE -> {
-                // Crosshair + center bullet dot
-                val r = size.minDimension * 0.34f
-                drawCircle(tint, radius = r, style = stroke)
-                drawCircle(tint, radius = size.minDimension * 0.10f)
-                drawLine(tint, Offset(cx, h * 0.04f), Offset(cx, h * 0.25f), sw, StrokeCap.Round)
-                drawLine(tint, Offset(cx, h * 0.75f), Offset(cx, h * 0.96f), sw, StrokeCap.Round)
-                drawLine(tint, Offset(w * 0.04f, cy), Offset(w * 0.25f, cy), sw, StrokeCap.Round)
-                drawLine(tint, Offset(w * 0.75f, cy), Offset(w * 0.96f, cy), sw, StrokeCap.Round)
+                val flash = Path().apply {
+                    moveTo(w * 0.55f, h * 0.10f)
+                    lineTo(w * 0.48f, h * 0.45f)
+                    lineTo(w * 0.76f, h * 0.32f)
+                    lineTo(w * 0.65f, h * 0.53f)
+                    lineTo(w * 0.87f, h * 0.62f)
+                    lineTo(w * 0.61f, h * 0.69f)
+                    lineTo(w * 0.54f, h * 0.89f)
+                    lineTo(w * 0.43f, h * 0.65f)
+                    lineTo(w * 0.15f, h * 0.71f)
+                    lineTo(w * 0.32f, h * 0.49f)
+                    close()
+                }
+                drawPath(flash, tint, style = stroke)
             }
             ControllerIcon.AIM -> {
                 // Sniper ADS scope reticle
@@ -1135,17 +1183,12 @@ fun ControllerActionIcon(
                 drawLine(tint, Offset(w * 0.08f, cy), Offset(w * 0.92f, cy), sw * 0.7f, StrokeCap.Round)
             }
             ControllerIcon.SPRINT -> {
-                // Forward sprint lightning bolt
-                val p = Path().apply {
-                    moveTo(w * 0.56f, h * 0.10f)
-                    lineTo(w * 0.24f, h * 0.54f)
-                    lineTo(w * 0.50f, h * 0.54f)
-                    lineTo(w * 0.42f, h * 0.90f)
-                    lineTo(w * 0.76f, h * 0.44f)
-                    lineTo(w * 0.50f, h * 0.44f)
-                    close()
+                fun chevron(x: Float) {
+                    drawLine(tint, Offset(w * x, h * 0.24f), Offset(w * (x + 0.25f), cy), sw, StrokeCap.Round)
+                    drawLine(tint, Offset(w * (x + 0.25f), cy), Offset(w * x, h * 0.76f), sw, StrokeCap.Round)
                 }
-                drawPath(p, color = tint)
+                chevron(0.22f)
+                chevron(0.50f)
             }
             ControllerIcon.JUMP -> {
                 // Double upward chevron (jump/vault)
@@ -1399,6 +1442,8 @@ private fun triggerControlHaptic(vibrator: Vibrator?, view: View, strong: Boolea
 private fun VirtualAnalogStick(
     size: Dp,
     label: String,
+    opacity: Float,
+    onEditorSelect: () -> Unit,
     themePrimary: Color,
     themeAccent: Color,
     editMode: Boolean,
@@ -1414,28 +1459,16 @@ private fun VirtualAnalogStick(
     Box(
         modifier = modifier
             .size(size)
+            .graphicsLayer { alpha = opacity }
             .background(Color(0x420D1014), CircleShape)
             .border(
                 width = if (active || editMode) 1.8.dp else 1.2.dp,
                 color = if (active || editMode) themeAccent.copy(alpha = 0.85f) else Color(0x66CBD5E1),
                 shape = CircleShape,
             )
+            .then(if (editMode) Modifier.editorDrag(onEditorSelect, onEditorDrag) else Modifier)
             .pointerInput(maxRadiusPx, editMode) {
-                if (editMode) {
-                    awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false)
-                        down.consume()
-                        do {
-                            val ev = awaitPointerEvent()
-                            val ch = ev.changes.firstOrNull { it.id == down.id }
-                            if (ch != null && ch.pressed) {
-                                val delta = ch.position - ch.previousPosition
-                                if (delta.x != 0f || delta.y != 0f) onEditorDrag(delta.x, delta.y)
-                                ch.consume()
-                            }
-                        } while (ev.changes.any { it.pressed })
-                    }
-                } else {
+                if (!editMode) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
                         down.consume()
@@ -1492,6 +1525,34 @@ private fun VirtualAnalogStick(
                 fontSize = 12.sp,
                 fontWeight = FontWeight.ExtraBold,
             )
+        }
+    }
+}
+
+
+private fun Modifier.editorDrag(
+    onSelect: () -> Unit = {},
+    onDrag: (Float, Float) -> Unit,
+): Modifier = composed {
+    val select by rememberUpdatedState(onSelect)
+    val drag by rememberUpdatedState(onDrag)
+    var coordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    this.onGloballyPositioned { coordinates = it }.pointerInput(Unit) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = true)
+            val origin = coordinates?.takeIf { it.isAttached } ?: return@awaitEachGesture
+            var previous = origin.localToRoot(down.position)
+            select()
+            down.consume()
+            while (true) {
+                val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                if (!change.pressed) break
+                val current = coordinates?.takeIf { it.isAttached }?.localToRoot(change.position) ?: break
+                val delta = current - previous
+                previous = current
+                if (delta != Offset.Zero) drag(delta.x, delta.y)
+                change.consume()
+            }
         }
     }
 }

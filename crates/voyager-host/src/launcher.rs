@@ -34,27 +34,7 @@ where
     })
     .await;
 
-    let hint = game.executable_hint.as_deref().unwrap_or(&game.title);
-
-    for attempt in 0..20 {
-        if is_game_window_ready(&game.title) || is_game_window_ready(hint) {
-            info!(
-                "Game window detected for '{}' after {}ms",
-                game.title,
-                attempt * 500
-            );
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(500)).await;
-    }
-
-    let moved = rescue_offscreen_windows();
-    if moved > 0 {
-        info!(
-            "Rescued {} off-screen window(s) into active stream viewport",
-            moved
-        );
-    }
+    wait_for_game_window(game).await;
 
     on_state(SessionState::InGame {
         game_id: game.id,
@@ -66,7 +46,30 @@ where
     Ok(child)
 }
 
-fn spawn_launch_target(game: &GameEntry) -> Result<Option<std::process::Child>> {
+pub(crate) async fn wait_for_game_window(game: &GameEntry) -> bool {
+    let hint = game.executable_hint.as_deref().unwrap_or(&game.title);
+    for attempt in 0..20 {
+        if is_game_window_ready(&game.title) || is_game_window_ready(hint) {
+            info!(
+                "Game window detected for '{}' after {}ms",
+                game.title,
+                attempt * 500
+            );
+            let moved = rescue_offscreen_windows();
+            if moved > 0 {
+                info!(
+                    "Rescued {} off-screen window(s) into active stream viewport",
+                    moved
+                );
+            }
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    false
+}
+
+pub(crate) fn spawn_launch_target(game: &GameEntry) -> Result<Option<std::process::Child>> {
     let target = game.launch_target.trim();
     if target.is_empty() {
         info!("No launch executable configured; opening direct session");

@@ -11,15 +11,19 @@ description.workspace = true
 name = "voyager_client_core"
 crate-type = ["rlib", "cdylib"]
 
+[features]
+desktop-player = ["dep:clap", "dep:futures-util", "dep:tokio-tungstenite"]
+
 [[bin]]
 name = "voyager-gc-client"
-path = "src/main.rs"
+path = "src/desktop/main.rs"
+required-features = ["desktop-player"]
 
 [dependencies]
-futures-util.workspace = true
-tokio-tungstenite.workspace = true
+futures-util = { workspace = true, optional = true }
+tokio-tungstenite = { workspace = true, optional = true }
 anyhow.workspace = true
-clap.workspace = true
+clap = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

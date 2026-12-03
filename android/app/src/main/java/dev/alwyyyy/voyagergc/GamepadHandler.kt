@@ -121,26 +121,13 @@ class GamepadHandler(
         state.leftStickX != 0.toShort() || state.leftStickY != 0.toShort() ||
             (config.analogStickScroll && state.rightStickY != 0.toShort())
 
-    /** Connect this to ControllerSensorHelper, selecting pointer or right-stick aim. */
-    fun applyGyro(yaw: Float, pitch: Float, seconds: Float, asMouse: Boolean = mouseMode) {
+    /** Mix angular velocity into the controller's right-stick axes. */
+    fun applyGyro(yaw: Float, pitch: Float) {
         if (!config.enableMotionSensors || !yaw.isFinite() || !pitch.isFinite()) return
-        val sens = config.gyroSensitivity.coerceIn(0.25f, 3.5f)
-        if (asMouse && onMouseDelta != null) {
-            gyroX = 0f
-            gyroY = 0f
-            emitIfChanged()
-            if (seconds.isFinite()) {
-                val dt = seconds.coerceIn(0f, 0.05f)
-                moveMouse(
-                    yaw.coerceIn(-20f, 20f) * dt * 220f * sens,
-                    pitch.coerceIn(-20f, 20f) * dt * 220f * sens,
-                )
-            }
-        } else if (!mouseMode) {
-            gyroX = (yaw * 0.16f * sens).coerceIn(-0.85f, 0.85f)
-            gyroY = (-pitch * 0.16f * sens).coerceIn(-0.85f, 0.85f)
-            emitIfChanged()
-        }
+        val gain = 0.16f * config.gyroSensitivity.coerceIn(0.3f, 8.0f)
+        gyroX = (yaw * gain).coerceIn(-1f, 1f)
+        gyroY = (-pitch * gain).coerceIn(-1f, 1f)
+        emitIfChanged()
     }
 
     /** Requires the app to declare android.permission.VIBRATE. */
@@ -187,10 +174,10 @@ class GamepadHandler(
     }
 
     private fun emitIfChanged() {
-        if (mouseMode) return
-        val snapshot = state.copy(
-            rightStickX = (state.rightStickX + gyroX * 32767f).toInt().coerceIn(-32767, 32767).toShort(),
-            rightStickY = (state.rightStickY + gyroY * 32767f).toInt().coerceIn(-32767, 32767).toShort(),
+        val controller = if (mouseMode) MobileGamepadState() else state
+        val snapshot = controller.copy(
+            rightStickX = (controller.rightStickX + gyroX * 32767f).toInt().coerceIn(-32767, 32767).toShort(),
+            rightStickY = (controller.rightStickY + gyroY * 32767f).toInt().coerceIn(-32767, 32767).toShort(),
         )
         if (snapshot != lastSentState) {
             lastSentState = snapshot

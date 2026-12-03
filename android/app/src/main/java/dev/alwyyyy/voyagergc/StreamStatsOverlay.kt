@@ -1,21 +1,24 @@
 package dev.alwyyyy.voyagergc
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.FilterChip
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -32,6 +35,7 @@ data class LiveStreamTelemetry(
     val height: Int = 0,
     val codecLabel: String = "H.264",
     val acceptedFps: Double = 0.0,
+    val renderedFps: Double = 0.0,
     val targetFps: Int = 60,
     val rttMs: Double = 0.0,
     val jitterMs: Double = 0.0,
@@ -63,296 +67,175 @@ data class PostStreamLatencyReport(
     val droppedFrames: Long,
 )
 
-/**
- * Collapsible top-right performance telemetry pop-up card shown during streaming.
- * Supports full OFF mode, fully transparent compact pill, and translucent frosted expanded card.
- */
 @Composable
-fun TopRightStatsPopup(
-    statsEnabled: Boolean,
-    expanded: Boolean,
+fun StreamStatsHud(
     telemetry: LiveStreamTelemetry,
     warningNote: String,
-    touchControlsOn: Boolean,
-    strings: VoyagerStrings = stringsFor(AppLanguage.EN),
+    strings: VoyagerStrings,
     accent: Color,
-    border: Color,
-    onSetStatsEnabled: (Boolean) -> Unit,
-    onToggleExpanded: () -> Unit,
-    onCyclePacer: () -> Unit,
-    onToggleTouch: () -> Unit,
-    onEditLayout: () -> Unit,
-    onExitStream: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val fpsValue = telemetry.acceptedFps.toInt().coerceAtLeast(0)
-    val fpsColor = when {
-        telemetry.targetFps <= 0 || fpsValue == 0 -> Color(0xFFD7DBE5)
-        fpsValue >= (telemetry.targetFps * 0.90) -> accent
-        fpsValue >= (telemetry.targetFps * 0.70) -> Color(0xFFF59E0B)
-        else -> Color(0xFFEF4444)
-    }
-    val rttColor = when {
-        telemetry.rttMs <= 18.0 -> accent
-        telemetry.rttMs <= 45.0 -> Color(0xFFF59E0B)
-        else -> Color(0xFFEF4444)
-    }
-    val lossColor = when {
-        telemetry.packetLossPct <= 0.5 -> accent
-        telemetry.packetLossPct <= 3.0 -> Color(0xFFF59E0B)
-        else -> Color(0xFFEF4444)
-    }
-
+    val shape = RoundedCornerShape(14.dp)
     Column(
-        modifier = modifier.padding(10.dp),
-        horizontalAlignment = Alignment.End,
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier.widthIn(max = 330.dp).clip(shape)
+            .background(Color(0xDA10141D))
+            .border(1.dp, Color.White.copy(alpha = 0.14f), shape)
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        // Compact always-reachable top-right action bar
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (statsEnabled) {
-                Box(
-                    modifier = Modifier
-                        .height(34.dp)
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(if (expanded) Color(0x99151619) else Color(0x28000000))
-                        .border(1.dp, if (expanded) accent else Color(0x55FFFFFF), RoundedCornerShape(999.dp))
-                        .clickable(onClick = onToggleExpanded)
-                        .padding(horizontal = 10.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(7.dp)
-                                .clip(CircleShape)
-                                .background(rttColor),
-                        )
-                        Text(
-                            text = if (expanded) "Stats v" else "${fpsValue}fps · ${telemetry.rttMs.toInt()}ms",
-                            color = Color.White,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = FontFamily.Monospace,
-                        )
-                    }
-                }
-            } else {
-                Box(
-                    modifier = Modifier
-                        .height(32.dp)
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(Color(0x22000000))
-                        .border(1.dp, Color(0x38FFFFFF), RoundedCornerShape(999.dp))
-                        .clickable { onSetStatsEnabled(true) }
-                        .padding(horizontal = 9.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = "Stats",
-                        color = Color(0xBBFFFFFF),
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-            }
-
-            Box(
-                modifier = Modifier
-                    .height(34.dp)
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(Color(0x66991B1B))
-                    .border(1.dp, Color(0xAAEF4444), RoundedCornerShape(999.dp))
-                    .clickable(onClick = onExitStream)
-                    .padding(horizontal = 11.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text("Exit", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-            }
+        Text(
+            "${telemetry.width} × ${telemetry.height}  ·  ${telemetry.codecLabel}  ·  ${telemetry.connectionPath}",
+            color = Color(0xFFC5CDDA), fontSize = 10.sp, maxLines = 1,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(17.dp)) {
+            HudMetric(strings.statFps, "%.1f / %d".format(Locale.ROOT, telemetry.renderedFps, telemetry.targetFps), accent)
+            HudMetric("RTT / Jitter", "%.0f / %.1f ms".format(Locale.ROOT, telemetry.rttMs, telemetry.jitterMs), Color.White)
+            HudMetric(strings.statDecode, "%.1f ms".format(Locale.ROOT, telemetry.decodeMs), Color.White)
         }
+        Text(
+            "RX %.1f FPS  ·  %.1f%% %s  ·  %d kbps  ·  FEC %d%%".format(
+                Locale.ROOT, telemetry.acceptedFps, maxOf(telemetry.packetLossPct, telemetry.frameLossPct),
+                strings.statLoss, telemetry.bitrateKbps, telemetry.fecPct,
+            ),
+            color = Color(0xFFC5CDDA), fontSize = 9.sp,
+            fontFamily = FontFamily.Monospace, maxLines = 1,
+        )
+        if (warningNote.isNotBlank()) {
+            Text(warningNote, color = Color(0xFFFFD08A), fontSize = 10.sp, maxLines = 2)
+        }
+    }
+}
 
-        // Expandable Pop-up Card in Top-Right corner (slightly transparent frosted dark glass)
-        AnimatedVisibility(
-            visible = statsEnabled && expanded,
-            enter = fadeIn() + scaleIn(initialScale = 0.94f),
-            exit = fadeOut() + scaleOut(targetScale = 0.94f),
+@Composable
+private fun HudMetric(label: String, value: String, color: Color) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(label, color = Color(0xFFC5CDDA), fontSize = 9.sp)
+        Text(value, color = color, fontSize = 12.sp, fontFamily = FontFamily.Monospace,
+            fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
+internal fun InGameSettingsScreen(
+    strings: VoyagerStrings,
+    settings: MoonlightSettingsState,
+    statsOn: Boolean,
+    background: Color,
+    accent: Color,
+    accentInk: Color,
+    onSettingsChange: (MoonlightSettingsState) -> Unit,
+    onToggleStats: (Boolean) -> Unit,
+    onResume: () -> Unit,
+    onEdit: () -> Unit,
+    onExit: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = background,
+        contentColor = Color.White,
+    ) {
+        Box(
+            modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing),
+            contentAlignment = Alignment.TopCenter,
         ) {
             Column(
-                modifier = Modifier
-                    .width(268.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Color(0x9E151619))
-                    .border(1.dp, border.copy(alpha = 0.75f), RoundedCornerShape(12.dp))
-                    .padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(7.dp),
+                modifier = Modifier.widthIn(max = 720.dp).fillMaxSize().padding(horizontal = 20.dp),
             ) {
+                Text(
+                    text = strings.inGamePauseTitle,
+                    modifier = Modifier.padding(vertical = 12.dp),
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                HorizontalDivider(color = Color.White.copy(alpha = 0.15f))
+                Column(
+                    modifier = Modifier.weight(1f).fillMaxWidth()
+                        .verticalScroll(rememberScrollState()).padding(vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    PauseSensitivity(strings.inGameTouchSensitivity, settings.cameraSensitivity, accent) {
+                        onSettingsChange(settings.copy(cameraSensitivity = it))
+                    }
+                    PauseToggle(strings.motionSensorsTitle, settings.enableMotionSensors) { enabled ->
+                        onSettingsChange(settings.copy(
+                            enableMotionSensors = enabled,
+                            emulateMotionWithPhoneGyro = enabled || settings.emulateMotionWithPhoneGyro,
+                        ))
+                    }
+                    if (settings.enableMotionSensors) {
+                        PauseToggle(strings.emulateMotionTitle, settings.emulateMotionWithPhoneGyro) {
+                            onSettingsChange(settings.copy(emulateMotionWithPhoneGyro = it))
+                        }
+                    }
+                    PauseSensitivity(strings.gyroSensTitle, settings.gyroSensitivity, accent) {
+                        onSettingsChange(settings.copy(gyroSensitivity = it))
+                    }
+                    PauseToggle(strings.showStatsTitle, statsOn, onToggleStats)
+                    PauseToggle(strings.catOnScreen, settings.showOnScreenControls) {
+                        onSettingsChange(settings.copy(showOnScreenControls = it))
+                    }
+                    HorizontalDivider()
+                    PauseToggle(strings.autoSprintForwardTitle, settings.autoSprintForward) {
+                        onSettingsChange(settings.copy(autoSprintForward = it))
+                    }
+                    PauseToggle(strings.sprintPopupLockTitle, settings.sprintLockPopup) {
+                        onSettingsChange(settings.copy(sprintLockPopup = it))
+                    }
+                    if (settings.autoSprintForward || settings.sprintLockPopup) {
+                        Text(strings.autoSprintBtnTitle)
+                        Row(
+                            Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            for (button in listOf("L3", "A", "B", "X", "Y", "LB", "RB", "LT", "RT")) {
+                                FilterChip(
+                                    selected = settings.autoSprintButton == button,
+                                    onClick = { onSettingsChange(settings.copy(autoSprintButton = button)) },
+                                    label = { Text(button) },
+                                )
+                            }
+                        }
+                        PauseToggle(strings.autoSprintPulse, settings.autoSprintBehavior == "pulse") {
+                            onSettingsChange(settings.copy(autoSprintBehavior = if (it) "pulse" else "hold"))
+                        }
+                    }
+                    OutlinedButton(onClick = onEdit) { Text(strings.openLayoutEditorBtn) }
+                }
+                HorizontalDivider(color = Color.White.copy(alpha = 0.15f))
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = strings.statsHeader,
-                        color = accent,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        letterSpacing = 0.8.sp,
-                    )
-                    Text(
-                        text = telemetry.connectionPath,
-                        color = Color(0xFFA3A8B5),
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-
-                val resStr = if (telemetry.width > 0 && telemetry.height > 0) {
-                    "${telemetry.width}x${telemetry.height}"
-                } else {
-                    "Negotiating"
-                }
-                val colorFlags = buildList {
-                    if (telemetry.fullRange) add("Full")
-                    if (telemetry.hdr) add("HDR")
-                }.joinToString("/")
-                val codecDesc = if (colorFlags.isNotEmpty()) {
-                    "${telemetry.codecLabel} ($colorFlags)"
-                } else {
-                    telemetry.codecLabel
-                }
-
-                StatRow(strings.statVideo, "$resStr · $codecDesc", Color.White)
-                StatRow(
-                    strings.statFps,
-                    String.format(Locale.US, "%.1f / %d fps", telemetry.acceptedFps, telemetry.targetFps),
-                    fpsColor,
-                )
-                StatRow(
-                    strings.statRtt,
-                    String.format(Locale.US, "%.1f ms (±%.1f ms)", telemetry.rttMs, telemetry.jitterMs),
-                    rttColor,
-                )
-                StatRow(
-                    strings.statDecode,
-                    String.format(Locale.US, "%.2f ms (Q:%d)", telemetry.decodeMs, telemetry.queuedFrames),
-                    if (telemetry.decodeMs <= 12.0) Color(0xFF34D399) else Color(0xFFF59E0B),
-                )
-                StatRow(
-                    strings.statBitrate,
-                    String.format(
-                        Locale.US,
-                        "%.1f Mbps · FEC %d%% (%.0f/s)",
-                        telemetry.bitrateKbps / 1000.0,
-                        telemetry.fecPct,
-                        telemetry.fecRecoveriesPerSec,
-                    ),
-                    Color.White,
-                )
-                StatRow(
-                    strings.statLoss,
-                    String.format(
-                        Locale.US,
-                        "%.1f%% · %d drops",
-                        maxOf(telemetry.packetLossPct, telemetry.frameLossPct),
-                        telemetry.droppedFrames,
-                    ),
-                    lossColor,
-                )
-
-                if (warningNote.isNotBlank()) {
-                    Text(
-                        text = warningNote,
-                        color = Color(0xFFF59E0B),
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-
-                HorizontalDivider(color = border)
-
-                // Quick in-game controls inside pop-up
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(32.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(Color(0x9923252B))
-                            .border(1.dp, border, RoundedCornerShape(6.dp))
-                            .clickable(onClick = onCyclePacer),
-                        contentAlignment = Alignment.Center,
+                    TextButton(onClick = onExit) { Text(strings.inGameExit, color = accent) }
+                    Button(
+                        onClick = onResume,
+                        colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = accentInk),
                     ) {
-                        Text(
-                            text = telemetry.pacerLabel,
-                            color = Color.White,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(32.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(if (touchControlsOn) accent.copy(alpha = 0.22f) else Color(0x9923252B))
-                            .border(1.dp, if (touchControlsOn) accent else border, RoundedCornerShape(6.dp))
-                            .clickable(onClick = onToggleTouch),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = if (touchControlsOn) "Touch: ON" else "Touch: OFF",
-                            color = if (touchControlsOn) accent else Color.White,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .height(32.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(Color(0x9923252B))
-                            .border(1.dp, accent.copy(alpha = 0.5f), RoundedCornerShape(6.dp))
-                            .clickable(onClick = onEditLayout)
-                            .padding(horizontal = 8.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = strings.editPad,
-                            color = accent,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .height(32.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(Color(0x9923252B))
-                            .border(1.dp, border, RoundedCornerShape(6.dp))
-                            .clickable { onSetStatsEnabled(false) }
-                            .padding(horizontal = 8.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = "OFF",
-                            color = Color(0xFFA3A8B5),
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
+                        Text(strings.inGameResume)
                     }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun PauseToggle(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, Modifier.weight(1f).padding(end = 8.dp))
+        Switch(checked = checked, onCheckedChange = onChange)
+    }
+}
+
+@Composable
+private fun PauseSensitivity(label: String, value: Float, accent: Color, onChange: (Float) -> Unit) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Text(label)
+        Text("%.2f\u00D7".format(Locale.ROOT, value), fontFamily = FontFamily.Monospace)
+    }
+    Slider(value = value, onValueChange = onChange, valueRange = 0.3f..8f,
+        colors = SliderDefaults.colors(activeTrackColor = accent, thumbColor = accent))
 }
 
 @Composable

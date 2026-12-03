@@ -22,10 +22,17 @@ interface VoyagerSessionCallback {
     fun onSessionStateJson(json: String)
     fun onVideoFrame(data: ByteArray, width: Int, height: Int, codecId: Int, isKeyframe: Boolean): Boolean
     fun onAudioPcm(samples: ShortArray, sampleRate: Int)
+    fun onAudioPcmChannels(samples: ShortArray, sampleRate: Int, channels: Int) {
+        if (channels == 2) onAudioPcm(samples, sampleRate)
+    }
     fun onAbrUpdate(bitrateKbps: Int, fecPercentage: Int)
     fun onFpsTick(fps: Int)
     fun onRttMs(rttMs: Int)
+    fun onVideoStreamReset() {}
+    fun decoderRenderedFrames(): Long = 0L
+    fun decoderTelemetry(): Long = 0L
     fun onStreamStatsJson(json: String) {}
+    fun onPairingTicketRefreshed(uri: String) {}
     fun onGamepadRumble(lowFreq: Int, highFreq: Int) {}
 }
 
@@ -170,6 +177,7 @@ object VoyagerBridge {
         manualBitrateKbps: Int,
         fullRange: Boolean,
         hdr: Boolean,
+        audioChannels: Int = 2,
     )
 
     fun nativeStartStream(handle: Long, width: Int, height: Int, fps: Int, preferH264: Boolean, phone: Boolean) {

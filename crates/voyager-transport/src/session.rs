@@ -4,7 +4,7 @@ use std::net::SocketAddr;
 use std::time::Duration;
 use thiserror::Error;
 use tokio::net::UdpSocket;
-use voyager_protocol::packet::{decode_packet, encode_packet, Packet, WireError};
+use voyager_protocol::packet::{decode_packet, encode_packet_into, Packet, WireError};
 
 pub const MAX_UDP_DATAGRAM: usize = 65_507;
 
@@ -70,10 +70,22 @@ impl EncryptedUdpEndpoint {
         packet: &Packet,
         target: SocketAddr,
     ) -> Result<usize, TransportError> {
-        let raw = encode_packet(packet)?;
-        let sealed = self.cipher.seal(&raw)?;
-        let sent = self.socket.send_to(&sealed, target).await?;
-        Ok(sent)
+        self.send_packet_buffered(packet, target, &mut Vec::new())
+            .await
+    }
+
+    pub async fn send_packet_buffered(
+        &self,
+        packet: &Packet,
+        target: SocketAddr,
+        buffer: &mut Vec<u8>,
+    ) -> Result<usize, TransportError> {
+        self.cipher
+            .seal_into(buffer, |buffer| -> Result<(), TransportError> {
+                encode_packet_into(packet, buffer)?;
+                Ok(())
+            })?;
+        Ok(self.socket.send_to(buffer, target).await?)
     }
 
     pub async fn recv_packet(&self) -> Result<(Packet, SocketAddr), TransportError> {
@@ -87,9 +99,9 @@ impl EncryptedUdpEndpoint {
     ) -> Result<(Packet, SocketAddr), TransportError> {
         loop {
             let (len, peer) = self.socket.recv_from(buf).await?;
-            match self.cipher.open(&buf[..len]) {
+            match self.cipher.open_in_place(&mut buf[..len]) {
                 Ok(plain) => {
-                    let packet = decode_packet(&plain)?;
+                    let packet = decode_packet(plain)?;
                     return Ok((packet, peer));
                 }
                 Err(_) => {
@@ -131,6 +143,28 @@ pub fn detect_tailscale_ipv4() -> Option<String> {
 mod tests {
     use super::*;
     use voyager_protocol::device::DeviceProfile;
+
+    #[test]
+    fn full_video_shard_fits_ipv6_minimum_mtu_after_encryption() {
+        use voyager_protocol::media::{
+            packetize_video_frame, VideoCodecFormat, VideoFrameMeta, MAX_VIDEO_CHUNK_PAYLOAD,
+        };
+        let meta = VideoFrameMeta {
+            stream_id: 1,
+            frame_id: 1,
+            width: 1920,
+            height: 1080,
+            codec: VideoCodecFormat::H264AnnexB,
+            is_keyframe: true,
+            capture_time_us: 0,
+        };
+        let shard = packetize_video_frame(meta, &[0; MAX_VIDEO_CHUNK_PAYLOAD], 20).remove(0);
+        let mut wire = Vec::new();
+        encode_packet_into(&Packet::VideoShard(shard), &mut wire).unwrap();
+        let cipher = SessionCipher::new([0; 32], PeerRole::Host);
+        let sealed = cipher.seal(&wire).unwrap();
+        assert!(sealed.len() + 40 + 8 <= 1280);
+    }
 
     #[tokio::test]
     async fn encrypted_udp_loopback_handshake() {

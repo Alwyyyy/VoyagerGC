@@ -1,18 +1,24 @@
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
 
 /// MTU-safe payload cap per UDP video shard (leaves room for AEAD tag, bincode header, and IPv6/LTE MTU 1280).
-pub const MAX_VIDEO_CHUNK_PAYLOAD: usize = 1150;
+pub const MAX_VIDEO_CHUNK_PAYLOAD: usize = 1080;
+const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
+const MAX_INFLIGHT: usize = 6;
+const KEYFRAME_REORDER_GRACE: Duration = Duration::from_millis(20);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum VideoCodecFormat {
+    #[default]
     JpegBaseline,
     H264AnnexB,
     HevcAnnexB,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VideoChunkPacket {
+    pub stream_id: u64,
     pub frame_id: u32,
     pub width: u16,
     pub height: u16,
@@ -34,6 +40,7 @@ impl VideoChunkPacket {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AudioFramePacket {
+    pub stream_id: u64,
     pub seq: u32,
     pub sample_rate_hz: u32,
     pub channels: u8,
@@ -55,6 +62,7 @@ pub struct AssembledVideoFrame {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VideoFrameMeta {
+    pub stream_id: u64,
     pub frame_id: u32,
     pub width: u16,
     pub height: u16,
@@ -72,69 +80,83 @@ pub fn packetize_video_frame(
     frame_bytes: &[u8],
     fec_percentage: u8,
 ) -> Vec<VideoChunkPacket> {
-    if frame_bytes.is_empty() {
-        return Vec::new();
+    let mut source = VideoPacketizer::new(meta, frame_bytes, fec_percentage);
+    let mut output = Vec::with_capacity(source.data_shards + source.parity_shards);
+    let mut shard = VideoChunkPacket::default();
+    while source.write_next(&mut shard) {
+        output.push(std::mem::take(&mut shard));
+    }
+    output
+}
+
+/// Produces one shard at a time into a caller-owned buffer. Data shards can go
+/// straight to the socket while parity is still being generated.
+pub struct VideoPacketizer<'a> {
+    meta: VideoFrameMeta,
+    frame: &'a [u8],
+    shard_size: usize,
+    data_shards: usize,
+    parity_shards: usize,
+    next: usize,
+}
+
+impl<'a> VideoPacketizer<'a> {
+    pub fn new(meta: VideoFrameMeta, frame: &'a [u8], fec_percentage: u8) -> Self {
+        let frame = if frame.len() <= MAX_FRAME_BYTES {
+            frame
+        } else {
+            &[]
+        };
+        let data_shards = frame.len().div_ceil(MAX_VIDEO_CHUNK_PAYLOAD);
+        let parity_shards = (data_shards * usize::from(fec_percentage))
+            .div_ceil(100)
+            .min(data_shards);
+        Self {
+            meta,
+            frame,
+            shard_size: frame.len().min(MAX_VIDEO_CHUNK_PAYLOAD),
+            data_shards,
+            parity_shards,
+            next: 0,
+        }
     }
 
-    let data_shards = frame_bytes.len().div_ceil(MAX_VIDEO_CHUNK_PAYLOAD);
-    let shard_size = if data_shards == 1 {
-        frame_bytes.len()
-    } else {
-        MAX_VIDEO_CHUNK_PAYLOAD
-    };
-
-    let parity_shards = if fec_percentage == 0 {
-        0
-    } else {
-        ((data_shards * usize::from(fec_percentage)).div_ceil(100)).clamp(1, data_shards)
-    };
-
-    let mut chunks = Vec::with_capacity(data_shards + parity_shards);
-
-    for idx in 0..data_shards {
-        let start = idx * shard_size;
-        let end = (start + shard_size).min(frame_bytes.len());
-        let mut buf = vec![0u8; shard_size];
-        buf[..(end - start)].copy_from_slice(&frame_bytes[start..end]);
-
-        chunks.push(VideoChunkPacket {
-            frame_id: meta.frame_id,
-            width: meta.width,
-            height: meta.height,
-            codec: meta.codec,
-            is_keyframe: meta.is_keyframe,
-            capture_time_us: meta.capture_time_us,
-            shard_index: idx as u16,
-            data_shards: data_shards as u16,
-            parity_shards: parity_shards as u16,
-            frame_byte_len: frame_bytes.len() as u32,
-            payload: buf,
-        });
-    }
-
-    for group in 0..parity_shards {
-        let mut parity = vec![0u8; shard_size];
-        for index in (group..data_shards).step_by(parity_shards) {
-            for (dst, src) in parity.iter_mut().zip(&chunks[index].payload) {
-                *dst ^= *src;
+    pub fn write_next(&mut self, shard: &mut VideoChunkPacket) -> bool {
+        let index = self.next;
+        if index >= self.data_shards + self.parity_shards {
+            return false;
+        }
+        self.next += 1;
+        shard.stream_id = self.meta.stream_id;
+        shard.frame_id = self.meta.frame_id;
+        shard.width = self.meta.width;
+        shard.height = self.meta.height;
+        shard.codec = self.meta.codec;
+        shard.is_keyframe = self.meta.is_keyframe;
+        shard.capture_time_us = self.meta.capture_time_us;
+        shard.shard_index = index as u16;
+        shard.data_shards = self.data_shards as u16;
+        shard.parity_shards = self.parity_shards as u16;
+        shard.frame_byte_len = self.frame.len() as u32;
+        shard.payload.resize(self.shard_size, 0);
+        if index < self.data_shards {
+            let start = index * self.shard_size;
+            let end = (start + self.shard_size).min(self.frame.len());
+            let (data, padding) = shard.payload.split_at_mut(end - start);
+            data.copy_from_slice(&self.frame[start..end]);
+            padding.fill(0);
+        } else {
+            shard.payload.fill(0);
+            for i in (index - self.data_shards..self.data_shards).step_by(self.parity_shards) {
+                let start = i * self.shard_size;
+                let end = (start + self.shard_size).min(self.frame.len());
+                for (dst, src) in shard.payload.iter_mut().zip(&self.frame[start..end]) {
+                    *dst ^= *src;
+                }
             }
         }
-        chunks.push(VideoChunkPacket {
-            frame_id: meta.frame_id,
-            width: meta.width,
-            height: meta.height,
-            codec: meta.codec,
-            is_keyframe: meta.is_keyframe,
-            capture_time_us: meta.capture_time_us,
-            shard_index: (data_shards + group) as u16,
-            data_shards: data_shards as u16,
-            parity_shards: parity_shards as u16,
-            frame_byte_len: frame_bytes.len() as u32,
-            payload: parity,
-        });
+        true
     }
-
-    chunks
 }
 
 struct PartialFrame {
@@ -147,50 +169,60 @@ struct PartialFrame {
     parity_shards: u16,
     frame_byte_len: usize,
     shard_size: usize,
-    data: HashMap<u16, Vec<u8>>,
-    parity: HashMap<u16, Vec<u8>>,
+    first_shard_at: Instant,
+    data: Vec<u8>,
+    seen: Vec<bool>,
+    remaining: usize,
+    parity: Vec<Option<Vec<u8>>>,
+    group_missing: Vec<u16>,
     recovered_via_fec: usize,
 }
 
 impl PartialFrame {
-    fn try_recover_with_fec(&mut self, group: u16) {
-        let Some(parity) = self.parity.get(&group) else {
-            return;
-        };
-        let indices = (usize::from(group)..usize::from(self.data_shards))
-            .step_by(usize::from(self.parity_shards))
-            .map(|idx| idx as u16);
-        let mut missing = indices.clone().filter(|idx| !self.data.contains_key(idx));
-        let Some(target) = missing.next() else {
-            return;
-        };
-        if missing.next().is_some() {
+    fn insert_data(&mut self, index: usize, payload: &[u8]) {
+        if self.seen[index] {
             return;
         }
+        let start = index * self.shard_size;
+        let end = (start + self.shard_size).min(self.frame_byte_len);
+        self.data[start..end].copy_from_slice(&payload[..end - start]);
+        self.seen[index] = true;
+        self.remaining -= 1;
+        if self.parity_shards != 0 {
+            self.group_missing[index % usize::from(self.parity_shards)] -= 1;
+        }
+    }
 
-        let mut recovered = parity.clone();
-        for data in indices.filter_map(|idx| self.data.get(&idx)) {
-            for (dst, src) in recovered.iter_mut().zip(data) {
-                *dst ^= *src;
+    fn try_recover_with_fec(&mut self, group: usize) {
+        if self.group_missing[group] != 1 {
+            return;
+        }
+        let Some(mut recovered) = self.parity[group].take() else {
+            return;
+        };
+        let mut target = None;
+        for index in (group..self.seen.len()).step_by(usize::from(self.parity_shards)) {
+            if self.seen[index] {
+                let start = index * self.shard_size;
+                let end = (start + self.shard_size).min(self.frame_byte_len);
+                for (dst, src) in recovered.iter_mut().zip(&self.data[start..end]) {
+                    *dst ^= *src;
+                }
+            } else {
+                target = Some(index);
             }
         }
-        self.data.insert(target, recovered);
-        self.recovered_via_fec += 1;
+        if let Some(target) = target {
+            self.insert_data(target, &recovered);
+            self.recovered_via_fec += 1;
+        }
     }
 
     fn is_complete(&self) -> bool {
-        self.data.len() == usize::from(self.data_shards)
+        self.remaining == 0
     }
 
     fn assemble(self, frame_id: u32) -> AssembledVideoFrame {
-        let mut out = Vec::with_capacity(usize::from(self.data_shards) * self.shard_size);
-        for idx in 0..self.data_shards {
-            if let Some(chunk) = self.data.get(&idx) {
-                out.extend_from_slice(chunk);
-            }
-        }
-        out.truncate(self.frame_byte_len);
-
         AssembledVideoFrame {
             frame_id,
             width: self.width,
@@ -198,7 +230,7 @@ impl PartialFrame {
             codec: self.codec,
             is_keyframe: self.is_keyframe,
             capture_time_us: self.capture_time_us,
-            data: out,
+            data: self.data,
             recovered_via_fec: self.recovered_via_fec,
         }
     }
@@ -206,6 +238,7 @@ impl PartialFrame {
 
 /// Reassembles UDP video shards and applies XOR-FEC recovery while evicting stale incomplete frames.
 pub struct FrameReassembler {
+    stream_id: u64,
     inflight: BTreeMap<u32, PartialFrame>,
     last_completed_frame_id: u32,
     completed_frames: u64,
@@ -221,7 +254,12 @@ impl Default for FrameReassembler {
 
 impl FrameReassembler {
     pub fn new() -> Self {
+        Self::for_stream(0)
+    }
+
+    pub fn for_stream(stream_id: u64) -> Self {
         Self {
+            stream_id,
             inflight: BTreeMap::new(),
             last_completed_frame_id: 0,
             completed_frames: 0,
@@ -233,10 +271,12 @@ impl FrameReassembler {
     pub fn push_shard(&mut self, shard: VideoChunkPacket) -> Option<AssembledVideoFrame> {
         let shard_size = shard.payload.len();
         let frame_len = shard.frame_byte_len as usize;
-        if shard.frame_id <= self.last_completed_frame_id
+        if shard.stream_id != self.stream_id
+            || shard.frame_id <= self.last_completed_frame_id
             || shard_size == 0
             || shard_size > MAX_VIDEO_CHUNK_PAYLOAD
             || frame_len == 0
+            || frame_len > MAX_FRAME_BYTES
             || frame_len.div_ceil(shard_size) != usize::from(shard.data_shards)
             || shard.parity_shards > shard.data_shards
             || u32::from(shard.shard_index)
@@ -259,8 +299,14 @@ impl FrameReassembler {
                 parity_shards: shard.parity_shards,
                 frame_byte_len: shard.frame_byte_len as usize,
                 shard_size,
-                data: HashMap::with_capacity(usize::from(shard.data_shards)),
-                parity: HashMap::with_capacity(usize::from(shard.parity_shards)),
+                first_shard_at: Instant::now(),
+                data: vec![0; frame_len],
+                seen: vec![false; usize::from(shard.data_shards)],
+                remaining: usize::from(shard.data_shards),
+                parity: vec![None; usize::from(shard.parity_shards)],
+                group_missing: (0..shard.parity_shards)
+                    .map(|group| (shard.data_shards - group).div_ceil(shard.parity_shards))
+                    .collect(),
                 recovered_via_fec: 0,
             });
 
@@ -277,43 +323,49 @@ impl FrameReassembler {
             return None;
         }
         if shard.is_parity() {
-            let group = shard.shard_index - shard.data_shards;
-            entry.parity.insert(group, shard.payload);
-            entry.try_recover_with_fec(group);
+            let group = usize::from(shard.shard_index - shard.data_shards);
+            if entry.group_missing[group] > 0 {
+                entry.parity[group] = Some(shard.payload);
+                entry.try_recover_with_fec(group);
+            }
         } else {
-            entry.data.insert(shard.shard_index, shard.payload);
+            entry.insert_data(usize::from(shard.shard_index), &shard.payload);
             if shard.parity_shards != 0 && !entry.is_complete() {
-                entry.try_recover_with_fec(shard.shard_index % shard.parity_shards);
+                entry.try_recover_with_fec(usize::from(shard.shard_index % shard.parity_shards));
             }
         }
-
-        if entry.is_complete() {
-            let partial = self.inflight.remove(&frame_id)?;
-            let assembled = partial.assemble(frame_id);
-            self.last_completed_frame_id = frame_id;
-            self.completed_frames += 1;
-            self.total_fec_recoveries += assembled.recovered_via_fec as u64;
-
-            // Evict any older incomplete frames so decode queues stay minimal.
-            while self
-                .inflight
-                .first_key_value()
-                .is_some_and(|(&id, _)| id < frame_id)
-            {
-                self.inflight.pop_first();
-                self.dropped_incomplete_frames += 1;
-            }
-            return Some(assembled);
+        let ready = self.pop_ready();
+        while self.inflight.len() > MAX_INFLIGHT {
+            self.inflight.pop_first();
+            self.dropped_incomplete_frames += 1;
         }
+        ready
+    }
 
-        // Bound memory if many frames arrive out of order.
-        while self.inflight.len() > 6 {
-            if let Some(&oldest) = self.inflight.keys().next() {
-                self.inflight.remove(&oldest);
-                self.dropped_incomplete_frames += 1;
+    pub fn pop_ready(&mut self) -> Option<AssembledVideoFrame> {
+        let mut waiting_for_keyframe = false;
+        let frame_id = self.inflight.iter().find_map(|(&id, frame)| {
+            if frame.is_complete() && (!waiting_for_keyframe || frame.is_keyframe) {
+                return Some(id);
             }
+            if frame.is_keyframe && frame.first_shard_at.elapsed() < KEYFRAME_REORDER_GRACE {
+                waiting_for_keyframe = true;
+            }
+            None
+        })?;
+        let frame = self.inflight.remove(&frame_id)?.assemble(frame_id);
+        self.last_completed_frame_id = frame_id;
+        self.completed_frames += 1;
+        self.total_fec_recoveries += frame.recovered_via_fec as u64;
+        while self
+            .inflight
+            .first_key_value()
+            .is_some_and(|(&id, _)| id < frame_id)
+        {
+            self.inflight.pop_first();
+            self.dropped_incomplete_frames += 1;
         }
-        None
+        Some(frame)
     }
 
     pub fn completed_frames(&self) -> u64 {
@@ -334,10 +386,66 @@ mod tests {
     use super::*;
 
     #[test]
+    fn holds_newer_predictive_frame_until_reordered_keyframe_completes() {
+        let meta = VideoFrameMeta {
+            stream_id: 0,
+            frame_id: 1,
+            width: 1280,
+            height: 720,
+            codec: VideoCodecFormat::H264AnnexB,
+            is_keyframe: true,
+            capture_time_us: 1,
+        };
+        let keyframe = vec![22; MAX_VIDEO_CHUNK_PAYLOAD + 5];
+        let mut key_shards = packetize_video_frame(meta, &keyframe, 0).into_iter();
+        let mut rx = FrameReassembler::new();
+        assert!(rx.push_shard(key_shards.next().unwrap()).is_none());
+        let next = VideoFrameMeta {
+            frame_id: 2,
+            is_keyframe: false,
+            ..meta
+        };
+        let predictive = packetize_video_frame(next, &[15; 5], 0).remove(0);
+        assert!(rx.push_shard(predictive).is_none());
+        let result = rx.push_shard(key_shards.next().unwrap()).unwrap();
+        assert_eq!(result.data, keyframe);
+        assert_eq!(rx.pop_ready().unwrap().frame_id, 2);
+    }
+
+    #[test]
+    fn ignores_delayed_shards_after_stream_restart() {
+        let meta = VideoFrameMeta {
+            stream_id: 8,
+            frame_id: 900,
+            width: 640,
+            height: 360,
+            codec: VideoCodecFormat::H264AnnexB,
+            is_keyframe: true,
+            capture_time_us: 0,
+        };
+        let mut rx = FrameReassembler::for_stream(9);
+        for old_shard in packetize_video_frame(meta, &[8; 1500], 20) {
+            assert!(rx.push_shard(old_shard).is_none());
+        }
+        let fresh = VideoFrameMeta {
+            stream_id: 9,
+            frame_id: 1,
+            ..meta
+        };
+        let frame = packetize_video_frame(fresh, &[9; 1500], 20)
+            .into_iter()
+            .find_map(|shard| rx.push_shard(shard))
+            .expect("first frame of restarted stream");
+        assert_eq!(frame.frame_id, 1);
+        assert_eq!(frame.data, vec![9; 1500]);
+    }
+
+    #[test]
     fn reconstructs_missing_video_shards_using_dynamic_xor_fec() {
         let original: Vec<u8> = (0..18_750).map(|i| ((i * 31 + 7) % 251) as u8).collect();
         let shards = packetize_video_frame(
             VideoFrameMeta {
+                stream_id: 0,
                 frame_id: 1,
                 width: 1280,
                 height: 720,
@@ -384,6 +492,7 @@ mod tests {
         let payload = b"voyager-frame-bytes".to_vec();
         let shards = packetize_video_frame(
             VideoFrameMeta {
+                stream_id: 0,
                 frame_id: 7,
                 width: 640,
                 height: 360,

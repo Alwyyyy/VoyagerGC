@@ -59,31 +59,36 @@ data class VirtualButtonConfig(
 )
 
 data class CameraZoneConfig(
-    val enabled: Boolean = true,
+    val enabled: Boolean = false,
     val leftFrac: Float = 0.45f,
     val topFrac: Float = 0.12f,
     val rightFrac: Float = 0.99f,
     val bottomFrac: Float = 0.98f,
+    val opacity: Float = 0.24f,
 )
 
 data class ControllerLayoutState(
-    val presetName: String = "shooter", // shooter, classic, custom
-    val leftStickX: Float = 0.14f,
-    val leftStickY: Float = 0.74f,
+    val presetName: String = "classic", // classic, shooter, custom
+    val leftStickX: Float = 0.12f,
+    val leftStickY: Float = 0.76f,
     val leftStickSizeDp: Float = 118f,
-    val rightStickVisible: Boolean = false,
-    val rightStickX: Float = 0.72f,
-    val rightStickY: Float = 0.76f,
-    val rightStickSizeDp: Float = 104f,
+    val leftStickOpacity: Float = 0.8f,
+    val rightStickVisible: Boolean = true,
+    val rightStickX: Float = 0.71f,
+    val rightStickY: Float = 0.78f,
+    val rightStickSizeDp: Float = 102f,
+    val rightStickOpacity: Float = 0.8f,
     val cameraZone: CameraZoneConfig = CameraZoneConfig(),
-    val buttons: List<VirtualButtonConfig> = shooterPreset().buttons,
+    val buttons: List<VirtualButtonConfig> = classicPreset().buttons,
 ) {
-    fun save(prefs: SharedPreferences) {
+    fun save(prefs: SharedPreferences, profile: Int = 0) {
         val root = JSONObject().apply {
             put("presetName", presetName)
             put("leftStickX", leftStickX.toDouble())
             put("leftStickY", leftStickY.toDouble())
             put("leftStickSizeDp", leftStickSizeDp.toDouble())
+            put("leftStickOpacity", leftStickOpacity.toDouble())
+            put("rightStickOpacity", rightStickOpacity.toDouble())
             put("rightStickVisible", rightStickVisible)
             put("rightStickX", rightStickX.toDouble())
             put("rightStickY", rightStickY.toDouble())
@@ -92,6 +97,7 @@ data class ControllerLayoutState(
                 "cameraZone",
                 JSONObject().apply {
                     put("enabled", cameraZone.enabled)
+                    put("opacity", cameraZone.opacity.toDouble())
                     put("leftFrac", cameraZone.leftFrac.toDouble())
                     put("topFrac", cameraZone.topFrac.toDouble())
                     put("rightFrac", cameraZone.rightFrac.toDouble())
@@ -115,11 +121,11 @@ data class ControllerLayoutState(
             }
             put("buttons", arr)
         }
-        prefs.edit().putString(PREF_KEY, root.toString()).apply()
+        prefs.edit().putString(profileKey(profile), root.toString()).apply()
     }
 
     companion object {
-        private const val PREF_KEY = "voyager_controller_layout_v2"
+        private const val PREF_KEY = "voyager_controller_layout_v3"
 
         fun shooterPreset(): ControllerLayoutState = ControllerLayoutState(
             presetName = "shooter",
@@ -199,14 +205,17 @@ data class ControllerLayoutState(
             ),
         )
 
-        fun load(prefs: SharedPreferences): ControllerLayoutState {
-            val raw = prefs.getString(PREF_KEY, null) ?: return shooterPreset()
+        private fun profileKey(profile: Int): String = if (profile == 0) PREF_KEY else "${PREF_KEY}_$profile"
+
+        fun load(prefs: SharedPreferences, profile: Int = 0): ControllerLayoutState {
+            val raw = prefs.getString(profileKey(profile), null) ?: return classicPreset()
             return runCatching {
                 val obj = JSONObject(raw)
                 val cz = obj.optJSONObject("cameraZone")
                 val camZone = if (cz != null) {
                     CameraZoneConfig(
-                        enabled = cz.optBoolean("enabled", true),
+                        opacity = cz.optDouble("opacity", 0.24).toFloat().coerceIn(0.05f, 0.8f),
+                        enabled = cz.optBoolean("enabled", false),
                         leftFrac = cz.optDouble("leftFrac", 0.44).toFloat().coerceIn(0f, 0.9f),
                         topFrac = cz.optDouble("topFrac", 0.12).toFloat().coerceIn(0f, 0.9f),
                         rightFrac = cz.optDouble("rightFrac", 0.99).toFloat().coerceIn(0.1f, 1f),
@@ -215,7 +224,7 @@ data class ControllerLayoutState(
                 } else {
                     CameraZoneConfig()
                 }
-                val defaults = shooterPreset().buttons.associateBy { it.id }
+                val defaults = classicPreset().buttons.associateBy { it.id }
                 val parsed = mutableMapOf<VirtualControlId, VirtualButtonConfig>()
                 val arr = obj.optJSONArray("buttons")
                 if (arr != null) {
@@ -237,18 +246,20 @@ data class ControllerLayoutState(
                 }
                 val mergedButtons = VirtualControlId.entries.mapNotNull { id -> parsed[id] ?: defaults[id] }
                 ControllerLayoutState(
-                    presetName = obj.optString("presetName", "shooter"),
-                    leftStickX = obj.optDouble("leftStickX", 0.14).toFloat().coerceIn(0.06f, 0.94f),
-                    leftStickY = obj.optDouble("leftStickY", 0.74).toFloat().coerceIn(0.1f, 0.92f),
-                    leftStickSizeDp = obj.optDouble("leftStickSizeDp", 122.0).toFloat().coerceIn(80f, 170f),
-                    rightStickVisible = obj.optBoolean("rightStickVisible", false),
-                    rightStickX = obj.optDouble("rightStickX", 0.72).toFloat().coerceIn(0.06f, 0.94f),
-                    rightStickY = obj.optDouble("rightStickY", 0.76).toFloat().coerceIn(0.1f, 0.92f),
-                    rightStickSizeDp = obj.optDouble("rightStickSizeDp", 104.0).toFloat().coerceIn(76f, 160f),
+                    presetName = obj.optString("presetName", "classic"),
+                    leftStickOpacity = obj.optDouble("leftStickOpacity", 0.8).toFloat().coerceIn(0.2f, 1f),
+                    rightStickOpacity = obj.optDouble("rightStickOpacity", 0.8).toFloat().coerceIn(0.2f, 1f),
+                    leftStickX = obj.optDouble("leftStickX", 0.12).toFloat().coerceIn(0.06f, 0.94f),
+                    leftStickY = obj.optDouble("leftStickY", 0.76).toFloat().coerceIn(0.1f, 0.92f),
+                    leftStickSizeDp = obj.optDouble("leftStickSizeDp", 118.0).toFloat().coerceIn(80f, 170f),
+                    rightStickVisible = obj.optBoolean("rightStickVisible", true),
+                    rightStickX = obj.optDouble("rightStickX", 0.71).toFloat().coerceIn(0.06f, 0.94f),
+                    rightStickY = obj.optDouble("rightStickY", 0.78).toFloat().coerceIn(0.1f, 0.92f),
+                    rightStickSizeDp = obj.optDouble("rightStickSizeDp", 102.0).toFloat().coerceIn(76f, 160f),
                     cameraZone = camZone,
                     buttons = mergedButtons,
                 )
-            }.getOrElse { shooterPreset() }
+            }.getOrElse { classicPreset() }
         }
     }
 }
