@@ -77,9 +77,3 @@ To build the Android APK locally (requires Android SDK 35, NDK 27, and `rustup t
 
 Inspired by **Apollo / Sunshine**, **Moonlight**, **Tailscale**, and **ViGEmBus**.  
 Licensed under the [MIT License](LICENSE).
-
-<p align="center">
-  <a href="https://discord.gg/Xja55dAS5u">
-    <img src="assets/discord-join.png" alt="Join Voyager GC on Discord" width="360" />
-  </a>
-</p>
